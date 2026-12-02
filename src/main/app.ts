@@ -11,7 +11,8 @@ import { DesktopPet } from './deskpet';
 import { FullscreenWatcher } from './fullscreen';
 import { QuickPanel } from './panel';
 import { createMainWindow } from './windows';
-import { resourcePath } from './resources';
+import { loadResourceImage } from './resources';
+import { repairPortableFiles } from './repair';
 
 function formatClock(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
@@ -76,6 +77,7 @@ export class AppController {
   }
 
   start(): void {
+    repairPortableFiles();
     this.scheduler.applySettings(this.store.get());
     this.scheduler.start();
     // 屏幕锁定（或合盖休眠）时暂停调度，解锁后重新计时
@@ -551,7 +553,11 @@ export class AppController {
     const stage = iconStageForProximity(this.reminderProximity(state));
     this.tray?.setStage(stage);
     if (this.mainWindow !== null && !this.mainWindow.isDestroyed()) {
-      this.mainWindow.setIcon(resourcePath(iconStageFile(stage)));
+      const image = loadResourceImage(iconStageFile(stage));
+      // 图标文件缺失（绿色版解压不完整）时保持原图标，不中断提醒
+      if (!image.isEmpty()) {
+        this.mainWindow.setIcon(image);
+      }
     }
   }
 

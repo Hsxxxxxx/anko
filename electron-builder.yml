@@ -8,8 +8,12 @@ directories:
 files:
   - dist/**/*
   - package.json
+  # 运行时全部代码在 dist 内；排除 node_modules（Capacitor 插件会在其中留下安卓构建产物）
+  - "!node_modules/**"
 
 extraResources:
+  - from: build/icon.png
+    to: icon.png
   - from: build/icon-stage-0.png
     to: icon-stage-0.png
   - from: build/icon-stage-1.png
