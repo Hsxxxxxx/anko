@@ -1,6 +1,7 @@
-// 一键发布：推送 main 分支，并把 release/ 下的构建产物同步到 v1.0.0 Release（同名资产替换，大小一致跳过）
+// 一键发布：推送 main 分支，并把 release/ 下的构建产物同步到 v1.0.0 Release（同名资产替换，哈希一致跳过）
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createConnection } from 'node:net';
 import { join, resolve } from 'node:path';
 
@@ -99,7 +100,7 @@ if (!release) {
   throw new Error(`找不到 ${TAG} Release`);
 }
 
-// 4) 同步本地产物：本地缺失跳过（只构建过部分平台时），资产大小一致跳过，否则删除后重传
+// 4) 同步本地产物：本地缺失跳过（只构建过部分平台时），内容哈希一致跳过，否则删除后重传
 const releaseDir = join(root, 'release');
 for (const { local, asset: assetName } of ASSET_MAP) {
   const localPath = join(releaseDir, local);
@@ -109,8 +110,10 @@ for (const { local, asset: assetName } of ASSET_MAP) {
   }
   const bytes = readFileSync(localPath);
   const existing = release.assets.find((entry) => entry.name === assetName);
-  if (existing && existing.size === bytes.length) {
-    console.log(`跳过 ${assetName}（大小一致）`);
+  // 相同大小的构建产物哈希可能不同（内容变了、体积没变），按内容哈希判定
+  const localHash = createHash('sha256').update(bytes).digest('hex');
+  if (existing?.digest === `sha256:${localHash}`) {
+    console.log(`跳过 ${assetName}（哈希一致）`);
     continue;
   }
   if (existing) {
