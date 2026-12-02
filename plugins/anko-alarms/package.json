@@ -1,0 +1,20 @@
+{
+  "name": "@anko/alarms",
+  "version": "1.0.0",
+  "description": "安叩安卓提醒：闹钟类精确闹钟通知，带全屏意图跨应用弹出",
+  "main": "dist/cjs/index.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/esm/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js"
+    }
+  },
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  }
+}

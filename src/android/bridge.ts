@@ -1,6 +1,7 @@
+import { AnkoAlarms, type AnkoAlarm } from '@anko/alarms';
 import { App as CapacitorApp } from '@capacitor/app';
 import type { PermissionState, PluginListenerHandle } from '@capacitor/core';
-import { LocalNotifications, type LocalNotificationSchema } from '@capacitor/local-notifications';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { Preferences } from '@capacitor/preferences';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { createAlerter } from '../renderer/sound';
@@ -29,7 +30,6 @@ const MAX_RECENT = 20;
 const MAX_NOTIFY_AHEAD_MS = 24 * 60 * 60_000;
 /** 每个提醒项一次排多少个未来时刻，回前台后整组重排，保证后台期间连续提醒 */
 const MAX_NOTIFY_OCCURRENCES = 12;
-const NOTIFY_CHANNEL_ID = 'anko-reminders';
 
 const GLYPH_VALUES: ReminderGlyph[] = ['water', 'eye', 'stand', 'stretch', 'snack', 'breathe', 'custom'];
 
@@ -115,7 +115,8 @@ export function installAndroidBridge(): void {
   let ready = false;
   let bootstrapPromise: Promise<void> | null = null;
   let appStateListener: PluginListenerHandle | null = null;
-  let notificationListener: PluginListenerHandle | null = null;
+  /** 系统限制精确闹钟时后台提醒无法准时弹出，主页显示开启指引 */
+  let exactAlarmDenied = false;
   /** 安卓 13+ 的通知授权状态，未授权时主页显示开启指引 */
   let notificationPermission: PermissionState | 'unknown' = 'unknown';
 
@@ -352,7 +353,9 @@ export function installAndroidBridge(): void {
         notificationPermission === 'prompt' ||
         notificationPermission === 'prompt-with-rationale'
           ? '通知权限未开启：退到后台后安叩无法弹出提醒。请允许安叩发送通知；若没有弹出授权窗口，请到手机「设置 → 应用 → 安叩 → 通知」中开启。'
-          : null,
+          : exactAlarmDenied
+            ? '精确闹钟权限未开启：后台提醒无法准时弹出。请到手机「设置 → 应用与通知 → 应用管理 → 安叩 → 闹钟与定时」中允许。'
+            : null,
     };
   };
 
@@ -367,15 +370,13 @@ export function installAndroidBridge(): void {
     return document.visibilityState === 'hidden';
   };
 
-  /** 把每个启用提醒项的未来到期时间排成系统通知：应用退到后台后，使用其它应用时也能连续提醒 */
+  /** 把每个启用提醒项的未来到期时间排成闹钟类系统通知：应用退到后台后，使用其它应用时也能连续提醒，到点直接弹到当前应用之上 */
   const schedulePendingNotifications = async (): Promise<void> => {
-    if (settings === null) {
+    if (settings === null || exactAlarmDenied) {
       return;
     }
     const now = Date.now();
-    // 旧的待触发通知基于旧排期，先整组撤掉再按当前到期时间重排
-    await LocalNotifications.cancelAll();
-    const notifications: LocalNotificationSchema[] = [];
+    const alarms: AnkoAlarm[] = [];
     for (const item of settings.items) {
       if (!item.enabled) {
         continue;
@@ -393,33 +394,18 @@ export function installAndroidBridge(): void {
         maxOccurrences: MAX_NOTIFY_OCCURRENCES,
       });
       times.forEach((time, index) => {
-        notifications.push({
+        alarms.push({
           id: notificationIdFor(item.id) + index,
+          atMs: time,
           title: `安叩 · ${item.name}`,
           body: item.message,
-          schedule: { at: new Date(time) },
         });
       });
     }
-    if (notifications.length > 0) {
-      await LocalNotifications.schedule({ notifications });
+    await AnkoAlarms.cancelAll();
+    if (alarms.length > 0) {
+      await AnkoAlarms.scheduleAlarms({ alarms });
     }
-  };
-
-  /** 高重要级通知通道：后台弹出气泡并带提示音与震动；升级安装的旧默认通道删除后重建 */
-  const ensureNotificationChannel = async (): Promise<void> => {
-    const { channels } = await LocalNotifications.listChannels();
-    const existing = channels.find((channel) => channel.id === NOTIFY_CHANNEL_ID);
-    if (existing !== undefined && (existing.importance ?? 3) < 4) {
-      await LocalNotifications.deleteChannel({ id: NOTIFY_CHANNEL_ID });
-    }
-    await LocalNotifications.createChannel({
-      id: NOTIFY_CHANNEL_ID,
-      name: '安叩提醒',
-      description: '到点提醒喝水、护眼、起身活动',
-      importance: 4,
-      vibration: true,
-    });
   };
 
   /** 检查通知权限（安卓 13+），尚未请求过时弹出系统授权窗口 */
@@ -438,7 +424,7 @@ export function installAndroidBridge(): void {
     if (settings === null) {
       return;
     }
-    await LocalNotifications.cancelAll();
+    await AnkoAlarms.cancelAll();
     const now = Date.now();
     refreshQuietWindow(now);
     const dueItems: ReminderItem[] = [];
@@ -545,7 +531,10 @@ export function installAndroidBridge(): void {
     ready = true;
     startTick();
     armAudioUnlock();
-    await ensureNotificationChannel();
+    // 旧版 APK 排过的闹钟还在系统里，先整组清掉，避免新旧两套闹钟同时触发
+    await LocalNotifications.cancelAll();
+    const exact = await AnkoAlarms.canExactAlarms();
+    exactAlarmDenied = !exact.canExact;
     await refreshNotificationPermission();
     // 状态栏跟随应用浅色背景，图标用深色
     void StatusBar.setStyle({ style: Style.Light }).then(() =>
@@ -558,11 +547,6 @@ export function installAndroidBridge(): void {
       } else {
         void schedulePendingNotifications();
       }
-    });
-    notificationListener = await LocalNotifications.addListener('localNotificationActionPerformed', async () => {
-      // 从通知进入应用需要一点时间完成切换，稍后再同步到期提醒
-      await new Promise((resolve) => window.setTimeout(resolve, 300));
-      void syncAfterResume();
     });
   };
 

@@ -24,6 +24,7 @@
     "android:apk": "npm run android:build && cd android && gradlew.bat assembleDebug"
   },
   "dependencies": {
+    "@anko/alarms": "file:plugins/anko-alarms",
     "@capacitor/app": "^8.1.2",
     "@capacitor/core": "^8.6.2",
     "@capacitor/local-notifications": "^8.3.1",
