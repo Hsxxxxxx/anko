@@ -51,6 +51,8 @@ export interface NextReminder {
   /** 触发时刻的时间戳 */
   due: number;
   intervalMinutes: number;
+  /** 同一时刻到期的启用提醒项数量，含自身 */
+  batchCount: number;
 }
 
 /** 桌面宠物形象：小苗、小猫、小狗、小兔、小蘑菇 */
@@ -90,8 +92,9 @@ export interface Settings {
 }
 
 export interface OverlayPayload {
-  item: ReminderItem;
-  /** 强提醒为 true：置顶小窗且必须确认 */
+  /** 本次展示的全部提醒项，同一时刻到期的提醒合并为一组 */
+  items: ReminderItem[];
+  /** 组内任一项为强提醒时整组按强提醒展示 */
   strong: boolean;
   dismissSeconds: number;
   snoozeMinutes: number;
@@ -102,6 +105,8 @@ export interface OverlayPayload {
   queueLength: number;
   /** 桌面宠物形象，用于底部的情感化文案 */
   petType: PetSpecies;
+  /** 组内各提醒项所需活动时长之和，0 表示完成可直接确认 */
+  totalDurationSeconds: number;
 }
 
 export type OverlayAction = 'complete' | 'snooze' | 'dismiss' | 'force' | 'force-confirmed';
@@ -121,10 +126,10 @@ export interface SchedulerState {
   pausedUntil: number | null;
   /** 提醒项 id 到下次触发时间戳的映射 */
   nextDue: Record<string, number>;
-  /** 当前免打扰时段的结束时间戳 */
+  /** 当前免打扰时段的结束时间戳，免打扰期间倒计时冻结 */
   quietUntil: number | null;
-  /** 正在展示的提醒项 id */
-  activeReminderId: string | null;
+  /** 正在展示的提醒项 id，合并提醒时包含整组 */
+  activeReminderIds: string[];
   /** 屏幕锁定中：调度冻结，解锁后重新计时 */
   screenLocked: boolean;
   /** 鼠标所在显示器有全屏应用：调度冻结，结束后重新计时 */

@@ -1,20 +1,26 @@
 import type { ReminderItem, SchedulerState, Settings } from '../shared/types';
-import { decideDue, rescheduleFrom } from '../shared/schedule';
+import { decideDue, effectiveDue, rescheduleFrom } from '../shared/schedule';
 import { resolveQuietWindow } from '../shared/time';
 
 const TICK_INTERVAL_MS = 1000;
 
-/** 负责按间隔触发提醒，并在免打扰时段内顺延 */
+/**
+ * 负责按间隔触发提醒。
+ * 免打扰时段内全部提醒项停止计时，时段结束后从冻结的剩余时间继续；
+ * 同一时刻到期的提醒项合并成一组触发。
+ */
 export class Scheduler {
   private settings: Settings | null = null;
   private dueMap = new Map<string, number>();
   private pausedUntil: number | null = null;
   private quietUntil: number | null = null;
+  /** 进入免打扰的时刻，null 表示不在免打扰中 */
+  private quietFrozeAt: number | null = null;
   private screenLocked = false;
   private fullscreen = false;
   private timer: NodeJS.Timeout | null = null;
-  /** 提醒到期时回调 */
-  onDue: ((item: ReminderItem) => void) | null = null;
+  /** 一组提醒到期时回调，同一时刻到期的提醒项合并为一组 */
+  onDue: ((batch: ReminderItem[]) => void) | null = null;
   /** 每次时钟推进后回调，用于把最新状态推给界面 */
   onState: ((state: SchedulerState) => void) | null = null;
 
@@ -36,12 +42,13 @@ export class Scheduler {
 
   /**
    * 应用新设置。间隔没变且尚未到期的提醒项保留原来的触发时间，
-   * 其余情况从当前时间重新计时。
+   * 其余情况从当前时间重新计时（免打扰中从冻结点重新计时）。
    */
   applySettings(settings: Settings): void {
     const now = Date.now();
     const previousSettings = this.settings;
     const previousDue = this.dueMap;
+    const base = this.quietFrozeAt ?? now;
     const next = new Map<string, number>();
 
     for (const item of settings.items) {
@@ -50,10 +57,11 @@ export class Scheduler {
       }
       const old = previousDue.get(item.id);
       const oldItem = previousSettings?.items.find((candidate) => candidate.id === item.id);
-      if (oldItem && oldItem.intervalMinutes === item.intervalMinutes && old !== undefined && old > now) {
+      // 免打扰中按有效时间比较：冻结的到期时间在真实时钟里已经过去，但在恢复时间线上仍待触发
+      if (old !== undefined && oldItem !== undefined && oldItem.intervalMinutes === item.intervalMinutes && effectiveDue(old, this.quietUntil, this.quietFrozeAt) > now) {
         next.set(item.id, old);
       } else {
-        next.set(item.id, rescheduleFrom(item.intervalMinutes, now));
+        next.set(item.id, rescheduleFrom(item.intervalMinutes, base));
       }
     }
 
@@ -62,19 +70,31 @@ export class Scheduler {
     this.refreshQuietWindow(now);
   }
 
-  /** 延后某个提醒项 */
+  /** 延后某个提醒项；免打扰中延后到时段结束后同样分钟数 */
   snooze(itemId: string, minutes: number): void {
-    this.dueMap.set(itemId, Date.now() + minutes * 60_000);
+    const base = this.quietFrozeAt ?? Date.now();
+    this.dueMap.set(itemId, base + minutes * 60_000);
     this.emitState();
   }
 
-  /** 把某个提醒项记为已完成，间隔从当前时间重新起算 */
+  /** 把某个提醒项记为已完成，间隔从当前时间重新起算（免打扰中从冻结点起算） */
   completeItem(itemId: string): void {
-    const item = this.settings?.items.find((candidate) => candidate.id === itemId && candidate.enabled);
-    if (item === undefined) {
+    this.completeItems([itemId]);
+  }
+
+  /** 同一时刻完成的提醒组共用一个基准时间，重排后仍保持同一时刻到期 */
+  completeItems(itemIds: string[]): void {
+    if (itemIds.length === 0 || this.settings === null) {
       return;
     }
-    this.dueMap.set(itemId, rescheduleFrom(item.intervalMinutes, Date.now()));
+    const base = this.quietFrozeAt ?? Date.now();
+    for (const itemId of itemIds) {
+      const item = this.settings.items.find((candidate) => candidate.id === itemId && candidate.enabled);
+      if (item === undefined) {
+        continue;
+      }
+      this.dueMap.set(itemId, rescheduleFrom(item.intervalMinutes, base));
+    }
     this.emitState();
   }
 
@@ -93,12 +113,12 @@ export class Scheduler {
     }
   }
 
-  /** 所有提醒项从当前时间重新起算 */
+  /** 所有提醒项从当前时间重新起算（免打扰中从冻结点起算） */
   resetTimers(): void {
-    const now = Date.now();
+    const base = this.quietFrozeAt ?? Date.now();
     for (const item of this.settings?.items ?? []) {
       if (item.enabled) {
-        this.dueMap.set(item.id, rescheduleFrom(item.intervalMinutes, now));
+        this.dueMap.set(item.id, rescheduleFrom(item.intervalMinutes, base));
       }
     }
     this.emitState();
@@ -158,30 +178,56 @@ export class Scheduler {
     this.emitState();
   }
 
+  /** 是否处于免打扰时段（倒计时冻结中） */
+  isQuiet(): boolean {
+    return this.quietFrozeAt !== null;
+  }
+
   getState(): SchedulerState {
     const now = Date.now();
+    const quiet = this.quietFrozeAt !== null && this.quietUntil !== null;
     const nextDue: Record<string, number> = {};
     for (const [id, due] of this.dueMap) {
-      nextDue[id] = due;
+      // 免打扰中报告恢复后的实际触发时间，界面对它的剩余量在时段内保持静止
+      nextDue[id] = quiet ? effectiveDue(due, this.quietUntil, this.quietFrozeAt) : due;
     }
     return {
       now,
       pausedUntil: this.pausedUntil,
       nextDue,
       quietUntil: this.quietUntil,
-      activeReminderId: null,
+      activeReminderIds: [],
       screenLocked: this.screenLocked,
       fullscreenActive: this.fullscreen,
     };
   }
 
+  /**
+   * 进入免打扰时冻结全部提醒项的剩余时间，离开时从冻结点继续，
+   * 时段内流逝的时间不计入提醒间隔。
+   */
   private refreshQuietWindow(now: number): void {
     if (this.settings === null) {
       this.quietUntil = null;
+      this.quietFrozeAt = null;
       return;
     }
     const window = resolveQuietWindow(new Date(now), this.settings.quietRanges);
-    this.quietUntil = window.active ? window.end : null;
+    if (window.active && window.end !== null) {
+      if (this.quietFrozeAt === null) {
+        this.quietFrozeAt = now;
+      }
+      this.quietUntil = window.end;
+      return;
+    }
+    if (this.quietFrozeAt !== null) {
+      const freezeAt = this.quietFrozeAt;
+      this.quietFrozeAt = null;
+      for (const [id, due] of this.dueMap) {
+        this.dueMap.set(id, now + Math.max(0, due - freezeAt));
+      }
+    }
+    this.quietUntil = null;
   }
 
   private tick(): void {
@@ -194,26 +240,33 @@ export class Scheduler {
     if (this.pausedUntil !== null && now >= this.pausedUntil) {
       this.pausedUntil = null;
     }
-    if (!this.isPaused() && !this.screenLocked && !this.fullscreen) {
-      for (const item of this.settings.items) {
-        if (!item.enabled) {
-          continue;
-        }
-        const dueAt = this.dueMap.get(item.id);
-        if (dueAt === undefined) {
-          continue;
-        }
-        const decision = decideDue({
-          dueAt,
-          intervalMinutes: item.intervalMinutes,
-          now,
-          quietUntil: this.quietUntil,
-        });
-        this.dueMap.set(item.id, decision.nextDue);
-        if (decision.fire && this.onDue) {
-          this.onDue(item);
-        }
+    const frozen =
+      this.quietFrozeAt !== null || this.isPaused() || this.screenLocked || this.fullscreen;
+    if (frozen) {
+      this.emitState();
+      return;
+    }
+    const batch: ReminderItem[] = [];
+    for (const item of this.settings.items) {
+      if (!item.enabled) {
+        continue;
       }
+      const dueAt = this.dueMap.get(item.id);
+      if (dueAt === undefined) {
+        continue;
+      }
+      const decision = decideDue({
+        dueAt,
+        intervalMinutes: item.intervalMinutes,
+        now,
+      });
+      this.dueMap.set(item.id, decision.nextDue);
+      if (decision.fire) {
+        batch.push(item);
+      }
+    }
+    if (batch.length > 0 && this.onDue) {
+      this.onDue(batch);
     }
     this.emitState();
   }

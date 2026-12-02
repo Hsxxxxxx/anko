@@ -18,9 +18,11 @@ function PanelView(): JSX.Element {
 
   const now = state?.scheduler.now ?? Date.now();
   const pausedUntil = state?.scheduler.pausedUntil ?? null;
+  const quietUntil = state?.scheduler.quietUntil ?? null;
   const isPaused = pausedUntil !== null && pausedUntil > now;
   const next = state?.nextReminder ?? null;
-  const remaining = next === null ? null : next.due - now;
+  // 免打扰中倒计时冻结，剩余量按恢复时刻起算
+  const remaining = next === null ? null : next.due - (quietUntil !== null && quietUntil > now ? quietUntil : now);
   const minutes = remaining === null ? null : Math.max(1, Math.ceil(remaining / 60_000));
 
   return (
@@ -40,6 +42,7 @@ function PanelView(): JSX.Element {
             <span className="panel-next-name">
               <Glyph glyph={next.glyph} size={15} />
               {next.name}
+              {next.batchCount > 1 ? ` 等${next.batchCount}项` : ''}
             </span>
             <span className="panel-next-time num">{minutes} 分钟</span>
           </>

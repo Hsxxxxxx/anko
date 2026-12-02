@@ -1,11 +1,11 @@
 import { App as CapacitorApp } from '@capacitor/app';
-import type { PluginListenerHandle } from '@capacitor/core';
-import { LocalNotifications } from '@capacitor/local-notifications';
+import type { PermissionState, PluginListenerHandle } from '@capacitor/core';
+import { LocalNotifications, type LocalNotificationSchema } from '@capacitor/local-notifications';
 import { Preferences } from '@capacitor/preferences';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { createAlerter } from '../renderer/sound';
 import type { Alerter } from '../renderer/sound';
-import { decideDue, rescheduleFrom } from '../shared/schedule';
+import { decideDue, effectiveDue, notificationOccurrences, rescheduleFrom } from '../shared/schedule';
 import { normalizeSettings } from '../shared/settings';
 import type { AnkoApi } from '../shared/anko-api';
 import { resolveQuietWindow } from '../shared/time';
@@ -25,8 +25,11 @@ const STATS_KEY = 'anko-stats';
 const DUE_KEY = 'anko-due';
 const TICK_MS = 1000;
 const MAX_RECENT = 20;
-/** 只把 24 小时内的到期时间排成系统通知，更远的由回到前台时的 tick 兜底 */
+/** 单个通知只排到 24 小时以内，更远的由回到前台时的 tick 兜底 */
 const MAX_NOTIFY_AHEAD_MS = 24 * 60 * 60_000;
+/** 每个提醒项一次排多少个未来时刻，回前台后整组重排，保证后台期间连续提醒 */
+const MAX_NOTIFY_OCCURRENCES = 12;
+const NOTIFY_CHANNEL_ID = 'anko-reminders';
 
 const GLYPH_VALUES: ReminderGlyph[] = ['water', 'eye', 'stand', 'stretch', 'snack', 'breathe', 'custom'];
 
@@ -101,8 +104,10 @@ export function installAndroidBridge(): void {
   let dueMap = new Map<string, number>();
   let pausedUntil: number | null = null;
   let quietUntil: number | null = null;
+  /** 进入免打扰的时刻，null 表示不在免打扰中 */
+  let quietFrozeAt: number | null = null;
   let activeQueue: ReminderItem[] = [];
-  let previewedItemId: string | null = null;
+  let previewedItemIds: string[] = [];
   let forcedStops = 0;
   let lastReminder: LastReminder | null = null;
   let activityRemaining: number | null = null;
@@ -111,6 +116,8 @@ export function installAndroidBridge(): void {
   let bootstrapPromise: Promise<void> | null = null;
   let appStateListener: PluginListenerHandle | null = null;
   let notificationListener: PluginListenerHandle | null = null;
+  /** 安卓 13+ 的通知授权状态，未授权时主页显示开启指引 */
+  let notificationPermission: PermissionState | 'unknown' = 'unknown';
 
   const alerter: Alerter = createAlerter();
   const stateListeners = new Set<(state: AppState) => void>();
@@ -131,16 +138,33 @@ export function installAndroidBridge(): void {
   const refreshQuietWindow = (now: number): void => {
     if (settings === null) {
       quietUntil = null;
+      quietFrozeAt = null;
       return;
     }
     const window = resolveQuietWindow(new Date(now), settings.quietRanges);
-    quietUntil = window.active ? window.end : null;
+    if (window.active && window.end !== null) {
+      if (quietFrozeAt === null) {
+        quietFrozeAt = now;
+      }
+      quietUntil = window.end;
+      return;
+    }
+    if (quietFrozeAt !== null) {
+      const freezeAt = quietFrozeAt;
+      quietFrozeAt = null;
+      for (const [id, due] of dueMap) {
+        dueMap.set(id, now + Math.max(0, due - freezeAt));
+      }
+      persistDue();
+    }
+    quietUntil = null;
   };
 
-  /** 与主进程 applySettings 相同：间隔未变且尚未到期的提醒项保留原触发时间 */
+  /** 与主进程 applySettings 相同：间隔未变且尚未到期的提醒项保留原触发时间，免打扰中从冻结点重新计时 */
   const applySettings = (next: Settings): void => {
     const now = Date.now();
     const previous = settings;
+    const base = quietFrozeAt ?? now;
     const kept = new Map<string, number>();
     for (const item of next.items) {
       if (!item.enabled) {
@@ -148,10 +172,11 @@ export function installAndroidBridge(): void {
       }
       const old = dueMap.get(item.id);
       const oldItem = previous?.items.find((candidate) => candidate.id === item.id);
-      if (oldItem !== undefined && oldItem.intervalMinutes === item.intervalMinutes && old !== undefined && old > now) {
+      // 免打扰中按有效时间比较：冻结的到期时间在真实时钟里已经过去，但在恢复时间线上仍待触发
+      if (old !== undefined && oldItem !== undefined && oldItem.intervalMinutes === item.intervalMinutes && effectiveDue(old, quietUntil, quietFrozeAt) > now) {
         kept.set(item.id, old);
       } else {
-        kept.set(item.id, rescheduleFrom(item.intervalMinutes, now));
+        kept.set(item.id, rescheduleFrom(item.intervalMinutes, base));
       }
     }
     settings = next;
@@ -160,16 +185,17 @@ export function installAndroidBridge(): void {
     persistDue();
   };
 
-  const buildPayload = (item: ReminderItem): OverlayPayload => {
+  const buildPayload = (items: ReminderItem[]): OverlayPayload => {
     return {
-      item,
-      strong: item.strength === 'strong',
-      dismissSeconds: settings?.normalDismissSeconds ?? 12,
+      items,
+      strong: items.some((entry) => entry.strength === 'strong'),
+      dismissSeconds: (settings?.normalDismissSeconds ?? 12) + (items.length - 1) * 5,
       snoozeMinutes: settings?.snoozeMinutes ?? 5,
       soundEnabled: settings?.soundEnabled ?? true,
       autoStart: settings?.autoStart ?? false,
-      queueLength: Math.max(0, activeQueue.length - 1),
+      queueLength: 0,
       petType: settings?.petType ?? 'sprout',
+      totalDurationSeconds: items.reduce((sum, entry) => sum + entry.durationSeconds, 0),
     };
   };
 
@@ -195,10 +221,14 @@ export function installAndroidBridge(): void {
     persistStats();
   };
 
-  const presentItem = (item: ReminderItem): void => {
-    lastReminder = { name: item.name, glyph: item.glyph, at: Date.now() };
-    const payload = buildPayload(item);
-    activeQueue = [item];
+  const presentBatch = (items: ReminderItem[]): void => {
+    const lead = items[0];
+    if (lead === undefined) {
+      return;
+    }
+    lastReminder = { name: lead.name, glyph: lead.glyph, at: Date.now() };
+    const payload = buildPayload(items);
+    activeQueue = items.slice();
     emitPayload(payload);
     if (payload.soundEnabled) {
       if (payload.strong) {
@@ -215,61 +245,70 @@ export function installAndroidBridge(): void {
   };
 
   /**
-   * 结束当前提醒，与主进程 handleOverlayAction 相同：
-   * complete 记入统计，仅预览弹层从当前时间重排间隔；force 只计强制停止；snooze 延后；dismiss 不动调度。
+   * 结束当前提醒组，与主进程 handleOverlayAction 相同：
+   * complete 逐条记入统计，仅预览弹层从当前时间重排间隔；force 逐条计强制停止；snooze 逐条延后；dismiss 不动调度。
    */
   const clearActive = (reason: 'complete' | 'dismiss' | 'snooze' | 'force'): void => {
-    const current = activeQueue[0];
-    if (current === undefined || settings === null) {
+    const items = activeQueue;
+    if (items.length === 0 || settings === null) {
       return;
     }
     const now = Date.now();
-    const isPreview = current.id === previewedItemId;
-    if (isPreview) {
-      previewedItemId = null;
-    }
+    const previews = previewedItemIds;
+    previewedItemIds = [];
+    const quietBase = quietFrozeAt ?? now;
     if (reason === 'complete') {
-      recordCompletion(current);
-      if (isPreview) {
-        dueMap.set(current.id, rescheduleFrom(current.intervalMinutes, now));
+      for (const item of items) {
+        recordCompletion(item);
+        if (previews.includes(item.id)) {
+          dueMap.set(item.id, rescheduleFrom(item.intervalMinutes, quietBase));
+        }
       }
     } else if (reason === 'force') {
-      forcedStops += 1;
+      forcedStops += items.length;
     } else if (reason === 'snooze') {
-      dueMap.set(current.id, now + settings.snoozeMinutes * 60_000);
+      for (const item of items) {
+        dueMap.set(item.id, quietBase + settings.snoozeMinutes * 60_000);
+      }
     }
     persistDue();
-    void cancelItemNotification(current.id);
     activeQueue = [];
     alerter.stop();
     activityRemaining = null;
     emitPayload(null);
     emitState();
     if (isBackground()) {
-      schedulePendingNotifications();
+      void schedulePendingNotifications();
     }
   };
 
   const getState = (): AppState => {
     const now = Date.now();
+    const frozen = quietFrozeAt !== null && quietUntil !== null;
     const nextDue: Record<string, number> = {};
     for (const [id, due] of dueMap) {
-      nextDue[id] = due;
+      nextDue[id] = frozen ? effectiveDue(due, quietUntil, quietFrozeAt) : due;
     }
     const active = activeQueue[0];
     const nextReminder = (() => {
       let earliest: ReminderItem | null = null;
       let earliestDue = Number.POSITIVE_INFINITY;
+      let batchCount = 0;
       for (const item of settings?.items ?? []) {
         if (!item.enabled) {
           continue;
         }
-        const due = dueMap.get(item.id);
-        if (due === undefined || due >= earliestDue) {
+        const due = nextDue[item.id];
+        if (due === undefined) {
           continue;
         }
-        earliest = item;
-        earliestDue = due;
+        if (due < earliestDue) {
+          earliest = item;
+          earliestDue = due;
+          batchCount = 1;
+        } else if (due === earliestDue) {
+          batchCount += 1;
+        }
       }
       if (earliest === null || earliestDue === Number.POSITIVE_INFINITY) {
         return null;
@@ -281,6 +320,7 @@ export function installAndroidBridge(): void {
         strength: earliest.strength,
         due: earliestDue,
         intervalMinutes: earliest.intervalMinutes,
+        batchCount,
       };
     })();
     return {
@@ -289,7 +329,7 @@ export function installAndroidBridge(): void {
         pausedUntil,
         nextDue,
         quietUntil,
-        activeReminderId: active?.id ?? null,
+        activeReminderIds: activeQueue.map((item) => item.id),
         screenLocked: false,
         fullscreenActive: false,
       },
@@ -301,7 +341,12 @@ export function installAndroidBridge(): void {
       stats,
       petType: settings?.petType ?? 'sprout',
       overlayOffset: null,
-      notice: null,
+      notice:
+        notificationPermission === 'denied' ||
+        notificationPermission === 'prompt' ||
+        notificationPermission === 'prompt-with-rationale'
+          ? '通知权限未开启：退到后台后安叩无法弹出提醒。请允许安叩发送通知；若没有弹出授权窗口，请到手机「设置 → 应用 → 安叩 → 通知」中开启。'
+          : null,
     };
   };
 
@@ -316,12 +361,15 @@ export function installAndroidBridge(): void {
     return document.visibilityState === 'hidden';
   };
 
-  /** 把尚未到期的提醒排成系统通知，供应用退到后台时提醒用户 */
-  const schedulePendingNotifications = (): void => {
+  /** 把每个启用提醒项的未来到期时间排成系统通知：应用退到后台后，使用其它应用时也能连续提醒 */
+  const schedulePendingNotifications = async (): Promise<void> => {
     if (settings === null) {
       return;
     }
     const now = Date.now();
+    // 旧的待触发通知基于旧排期，先整组撤掉再按当前到期时间重排
+    await LocalNotifications.cancelAll();
+    const notifications: LocalNotificationSchema[] = [];
     for (const item of settings.items) {
       if (!item.enabled) {
         continue;
@@ -330,53 +378,82 @@ export function installAndroidBridge(): void {
       if (due === undefined) {
         continue;
       }
-      const decision = decideDue({
+      const times = notificationOccurrences({
         dueAt: due,
         intervalMinutes: item.intervalMinutes,
         now,
-        quietUntil,
+        quietRanges: settings.quietRanges,
+        maxAheadMs: MAX_NOTIFY_AHEAD_MS,
+        maxOccurrences: MAX_NOTIFY_OCCURRENCES,
       });
-      const fireAt = decision.fire ? now : decision.nextDue;
-      if (fireAt - now > MAX_NOTIFY_AHEAD_MS) {
-        continue;
-      }
-      void LocalNotifications.cancel({ notifications: [{ id: notificationIdFor(item.id) }] });
-      void LocalNotifications.schedule({
-        notifications: [
-          {
-            id: notificationIdFor(item.id),
-            title: `安叩 · ${item.name}`,
-            body: item.message,
-            schedule: { at: new Date(fireAt) },
-          },
-        ],
+      times.forEach((time, index) => {
+        notifications.push({
+          id: notificationIdFor(item.id) + index,
+          title: `安叩 · ${item.name}`,
+          body: item.message,
+          schedule: { at: new Date(time) },
+        });
       });
+    }
+    if (notifications.length > 0) {
+      await LocalNotifications.schedule({ notifications });
     }
   };
 
-  const cancelItemNotification = async (itemId: string): Promise<void> => {
-    await LocalNotifications.cancel({ notifications: [{ id: notificationIdFor(itemId) }] });
+  /** 高重要级通知通道：后台弹出气泡并带提示音与震动；升级安装的旧默认通道删除后重建 */
+  const ensureNotificationChannel = async (): Promise<void> => {
+    const { channels } = await LocalNotifications.listChannels();
+    const existing = channels.find((channel) => channel.id === NOTIFY_CHANNEL_ID);
+    if (existing !== undefined && (existing.importance ?? 3) < 4) {
+      await LocalNotifications.deleteChannel({ id: NOTIFY_CHANNEL_ID });
+    }
+    await LocalNotifications.createChannel({
+      id: NOTIFY_CHANNEL_ID,
+      name: '安叩提醒',
+      description: '到点提醒喝水、护眼、起身活动',
+      importance: 4,
+      vibration: true,
+    });
   };
 
-  /** 回到前台：已经到期的提醒取消通知并改在应用内弹出，未到期的保留通知 */
-  const syncAfterResume = (): void => {
+  /** 检查通知权限（安卓 13+），尚未请求过时弹出系统授权窗口 */
+  const refreshNotificationPermission = async (): Promise<void> => {
+    const status = await LocalNotifications.checkPermissions();
+    if (status.display === 'prompt' || status.display === 'prompt-with-rationale') {
+      await LocalNotifications.requestPermissions();
+      notificationPermission = (await LocalNotifications.checkPermissions()).display;
+      return;
+    }
+    notificationPermission = status.display;
+  };
+
+  /** 回到前台：撤销全部系统通知，免打扰结束后把到期的提醒合并成一组在应用内弹出 */
+  const syncAfterResume = async (): Promise<void> => {
     if (settings === null) {
       return;
     }
+    await LocalNotifications.cancelAll();
     const now = Date.now();
-    for (const item of settings.items) {
-      if (!item.enabled) {
-        continue;
-      }
-      const due = dueMap.get(item.id);
-      if (due === undefined || due > now) {
-        continue;
-      }
-      void cancelItemNotification(item.id);
-      if (activeQueue.length === 0) {
-        presentItem(item);
+    refreshQuietWindow(now);
+    const dueItems: ReminderItem[] = [];
+    if (quietFrozeAt === null) {
+      for (const item of settings.items) {
+        if (!item.enabled) {
+          continue;
+        }
+        const due = dueMap.get(item.id);
+        if (due === undefined || due > now) {
+          continue;
+        }
+        // 推进到下一轮，处理后不再立刻重复弹出
+        dueMap.set(item.id, due + item.intervalMinutes * 60_000);
+        dueItems.push(item);
       }
     }
+    if (dueItems.length > 0 && activeQueue.length === 0) {
+      presentBatch(dueItems);
+    }
+    persistDue();
     emitState();
   };
 
@@ -390,7 +467,9 @@ export function installAndroidBridge(): void {
       pausedUntil = null;
     }
     const paused = pausedUntil !== null && pausedUntil > now;
-    if (!paused && activeQueue.length === 0) {
+    // 免打扰中停止计时，不触发、不推进任何提醒项
+    if (!paused && quietFrozeAt === null && activeQueue.length === 0) {
+      const batch: ReminderItem[] = [];
       for (const item of settings.items) {
         if (!item.enabled) {
           continue;
@@ -403,19 +482,18 @@ export function installAndroidBridge(): void {
           dueAt,
           intervalMinutes: item.intervalMinutes,
           now,
-          quietUntil,
         });
         dueMap.set(item.id, decision.nextDue);
         if (decision.fire) {
-          // 后台期间可能已排过同名系统通知，应用内弹出前先撤掉，避免双响
-          void cancelItemNotification(item.id);
-          presentItem(item);
-          persistDue();
-          break;
+          batch.push(item);
         }
       }
+      if (batch.length > 0) {
+        presentBatch(batch);
+        persistDue();
+      }
     } else if (!paused && dueMap.size > 0) {
-      // 有提醒进行中时只推进免打扰窗口，不抢占当前提醒
+      // 免打扰中或有提醒进行时只推进免打扰窗口，不抢占当前提醒
     }
     emitState();
   };
@@ -461,24 +539,24 @@ export function installAndroidBridge(): void {
     ready = true;
     startTick();
     armAudioUnlock();
-    void LocalNotifications.createChannel({ id: 'anko-reminders', name: '安叩提醒' });
-    // 安卓 13+ 通知需运行时授权；被拒绝时应用内提醒照常，系统通知缺失
-    void LocalNotifications.requestPermissions().catch(() => undefined);
+    await ensureNotificationChannel();
+    await refreshNotificationPermission();
     // 状态栏跟随应用浅色背景，图标用深色
     void StatusBar.setStyle({ style: Style.Light }).then(() =>
       StatusBar.setBackgroundColor({ color: '#f2f5f4' }),
     );
     appStateListener = await CapacitorApp.addListener('appStateChange', ({ isActive }) => {
       if (isActive) {
-        syncAfterResume();
+        void refreshNotificationPermission();
+        void syncAfterResume();
       } else {
-        schedulePendingNotifications();
+        void schedulePendingNotifications();
       }
     });
     notificationListener = await LocalNotifications.addListener('localNotificationActionPerformed', async () => {
       // 从通知进入应用需要一点时间完成切换，稍后再同步到期提醒
       await new Promise((resolve) => window.setTimeout(resolve, 300));
-      syncAfterResume();
+      void syncAfterResume();
     });
   };
 
@@ -498,7 +576,7 @@ export function installAndroidBridge(): void {
       await Preferences.set({ key: SETTINGS_KEY, value: JSON.stringify(normalized) });
       applySettings(normalized);
       if (isBackground()) {
-        schedulePendingNotifications();
+        await schedulePendingNotifications();
       }
       emitState();
       return normalized;
@@ -526,21 +604,26 @@ export function installAndroidBridge(): void {
       if (!ready || settings === null || activeQueue.length > 0) {
         return;
       }
-      let earliest: ReminderItem | null = null;
+      let earliest: ReminderItem[] = [];
       let earliestDue = Number.POSITIVE_INFINITY;
       for (const item of settings.items) {
         if (!item.enabled) {
           continue;
         }
         const due = dueMap.get(item.id);
-        if (due !== undefined && due < earliestDue) {
-          earliest = item;
+        if (due === undefined) {
+          continue;
+        }
+        if (due < earliestDue) {
           earliestDue = due;
+          earliest = [item];
+        } else if (due === earliestDue) {
+          earliest.push(item);
         }
       }
-      if (earliest !== null) {
-        previewedItemId = earliest.id;
-        presentItem(earliest);
+      if (earliest.length > 0) {
+        previewedItemIds = earliest.map((item) => item.id);
+        presentBatch(earliest);
       }
     },
     previewItem: async (itemId: string): Promise<void> => {
@@ -549,15 +632,15 @@ export function installAndroidBridge(): void {
       }
       const item = settings.items.find((candidate) => candidate.id === itemId && candidate.enabled);
       if (item !== undefined) {
-        previewedItemId = item.id;
-        presentItem(item);
+        previewedItemIds = [item.id];
+        presentBatch([item]);
       }
     },
     pause: async (minutes: number): Promise<void> => {
       pausedUntil = Date.now() + minutes * 60_000;
       persistDue();
       if (isBackground()) {
-        schedulePendingNotifications();
+        await schedulePendingNotifications();
       }
       emitState();
     },
@@ -568,8 +651,7 @@ export function installAndroidBridge(): void {
     },
     setAutoLaunch: async (): Promise<void> => undefined,
     getOverlayPayload: async (): Promise<OverlayPayload | null> => {
-      const item = activeQueue[0];
-      return item === undefined ? null : buildPayload(item);
+      return activeQueue.length > 0 ? buildPayload(activeQueue) : null;
     },
     sendOverlayAction: (action): void => {
       if (activeQueue.length === 0) {
@@ -612,24 +694,25 @@ export function installAndroidBridge(): void {
         }
       }
       if (earliestId !== null) {
-        dueMap.set(earliestId, Date.now() + (settings?.snoozeMinutes ?? 5) * 60_000);
+        const base = quietFrozeAt ?? Date.now();
+        dueMap.set(earliestId, base + (settings?.snoozeMinutes ?? 5) * 60_000);
         persistDue();
         if (isBackground()) {
-          schedulePendingNotifications();
+          await schedulePendingNotifications();
         }
         emitState();
       }
     },
     resetTimers: async (): Promise<void> => {
-      const now = Date.now();
+      const base = quietFrozeAt ?? Date.now();
       for (const item of settings?.items ?? []) {
         if (item.enabled) {
-          dueMap.set(item.id, rescheduleFrom(item.intervalMinutes, now));
+          dueMap.set(item.id, rescheduleFrom(item.intervalMinutes, base));
         }
       }
       persistDue();
       if (isBackground()) {
-        schedulePendingNotifications();
+        await schedulePendingNotifications();
       }
       emitState();
     },

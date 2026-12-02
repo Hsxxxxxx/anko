@@ -415,6 +415,135 @@
   cursor: move;
 }
 
+/* ===== 合并提醒：同一时刻到期的多条提醒项列成清单 ===== */
+
+.strong-batch-head {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--ink-faint);
+  font-weight: 600;
+}
+
+.strong-item-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.strong-item-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 54px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.strong-item-row:last-child {
+  border-bottom: none;
+}
+
+.strong-item-glyph {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--teal-tint);
+  color: var(--teal-deep);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.strong-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.strong-item-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.strong-item-msg {
+  font-size: 12px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-batch {
+  justify-content: flex-start;
+}
+
+.card-batch .card-actions {
+  margin-top: auto;
+}
+
+.card-batch-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.card-item-list {
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.card-item-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.card-item-row:last-child {
+  border-bottom: none;
+}
+
+.card-item-glyph {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--teal-tint);
+  color: var(--teal-deep);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.card-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.card-item-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.card-item-msg {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ===== 手机形态：安卓应用内 iframe，桌面独立窗口不受影响 ===== */
 
 /* 强提醒：整屏白底居中，大字大图 */
@@ -590,4 +719,66 @@ body.mobile .confirm-actions .obtn {
   padding: 14px 12px;
   font-size: 15.5px;
   border-radius: 13px;
+}
+
+/* ===== 手机合并提醒：清单行加高加大字号，项多时清单内部滚动 ===== */
+
+body.mobile .strong-batch-head {
+  font-size: 12px;
+  letter-spacing: 0.1em;
+}
+
+body.mobile .strong-item-row {
+  gap: 14px;
+  min-height: 58px;
+  height: auto;
+  padding: 8px 0;
+}
+
+body.mobile .strong-item-glyph {
+  width: 42px;
+  height: 42px;
+}
+
+body.mobile .strong-item-name {
+  font-size: 16px;
+}
+
+body.mobile .strong-item-msg {
+  font-size: 13.5px;
+}
+
+body.mobile .overlay-batch .strong-item-list {
+  max-height: 40dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+body.mobile .card-item-list {
+  margin: 12px 0;
+}
+
+body.mobile .card-batch-hint {
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+
+body.mobile .card-item-row {
+  gap: 12px;
+  min-height: 52px;
+  height: auto;
+  padding: 8px 0;
+}
+
+body.mobile .card-item-glyph {
+  width: 34px;
+  height: 34px;
+}
+
+body.mobile .card-item-name {
+  font-size: 15px;
+}
+
+body.mobile .card-item-msg {
+  font-size: 13px;
 }

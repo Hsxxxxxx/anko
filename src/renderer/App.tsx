@@ -22,7 +22,7 @@ import {
   PET_SPECIES,
   PET_SPECIES_LABELS,
 } from '../shared/settings';
-import { formatCountdown, formatDuration, resolveQuietWindow } from '../shared/time';
+import { formatClock, formatCountdown, formatDuration, resolveQuietWindow } from '../shared/time';
 import { tickProgress } from '../shared/schedule';
 import { groveStageInfo } from '../shared/grove';
 import { BellIcon, Glyph } from './icons';
@@ -533,7 +533,8 @@ export function App(): JSX.Element {
   const isPaused = paused !== null && paused > now;
   const quietWindow = resolveQuietWindow(new Date(now), draft.quietRanges);
   const quietUntil = appState?.scheduler.quietUntil ?? null;
-  const hasActiveReminder = (appState?.scheduler.activeReminderId ?? null) !== null;
+  const quietActive = quietUntil !== null && quietUntil > now;
+  const hasActiveReminder = (appState?.scheduler.activeReminderIds ?? []).length > 0;
   const isScreenLocked = appState?.scheduler.screenLocked ?? false;
 
   const pillTone = hasActiveReminder ? 'alert' : isScreenLocked || isPaused ? 'paused' : quietUntil ? 'quiet' : 'running';
@@ -547,7 +548,23 @@ export function App(): JSX.Element {
           ? '免打扰中'
           : '运行中';
 
-  const heroRemaining = leading === undefined ? 0 : Math.max(0, leading.due - now);
+  // 免打扰中倒计时冻结：剩余量按恢复时刻起算，时段内保持静止
+  const effRemaining = (due: number): number => Math.max(0, quietActive ? due - quietUntil : due - now);
+
+  const leadingGroup =
+    leading === undefined ? [] : upcoming.filter((entry) => entry.due === leading.due).map((entry) => entry.item);
+  const heroMetaText = isPaused
+    ? '提醒已暂停，恢复后继续计时'
+    : leading === undefined
+      ? '勾选至少一个提醒项'
+      : leadingGroup.length > 1
+        ? `${leadingGroup.length} 项同时到期 · ${
+            leadingGroup.some((entry) => entry.strength === 'strong') ? '强提醒' : '普通提醒'
+          }`
+        : `${leading.item.name} · ${leading.item.strength === 'strong' ? '强提醒' : '普通提醒'}`;
+  const quietNote = quietActive && leading !== undefined ? `免打扰中，${formatClock(quietUntil)} 恢复计时` : null;
+
+  const heroRemaining = leading === undefined ? 0 : effRemaining(leading.due);
   const heroTotal = leading === undefined ? 0 : leading.item.intervalMinutes * 60_000;
   const heroTicks = tickProgress(heroRemaining, heroTotal, HERO_TICKS);
   const stats = appState?.stats ?? { total: 0, byItem: {}, recent: [] };
@@ -589,15 +606,8 @@ export function App(): JSX.Element {
               <div className="m-hero-value num">
                 {isPaused ? '暂停' : leading === undefined ? '--:--' : formatCountdown(heroRemaining)}
               </div>
-              <div className="m-hero-meta">
-                {isPaused
-                  ? '提醒已暂停，恢复后继续计时'
-                  : leading === undefined
-                    ? '勾选至少一个提醒项'
-                    : `${leading.item.name} · ${
-                        leading.item.strength === 'strong' ? '强提醒' : '普通提醒'
-                      }`}
-              </div>
+              <div className="m-hero-meta">{heroMetaText}</div>
+              {quietNote !== null ? <div className="hero-quiet-note">{quietNote}</div> : null}
               <div className="ticks-head m-hero-ticks-head">
                 <span>本轮进度</span>
               </div>
@@ -678,8 +688,8 @@ export function App(): JSX.Element {
                         <Glyph glyph={item.glyph} size={17} />
                         {item.name}
                       </span>
-                      <span className="m-next-time num" data-soon={due - now < 60_000}>
-                        {formatDuration(Math.max(0, due - now))}
+                      <span className="m-next-time num" data-soon={effRemaining(due) < 60_000}>
+                        {formatDuration(effRemaining(due))}
                       </span>
                       <button
                         type="button"
@@ -1118,15 +1128,8 @@ export function App(): JSX.Element {
               <div className="hero-value num">
                 {isPaused ? '暂停' : leading === undefined ? '--:--' : formatCountdown(heroRemaining)}
               </div>
-              <div className="hero-meta">
-                {isPaused
-                  ? '提醒已暂停，恢复后继续计时'
-                  : leading === undefined
-                    ? '勾选至少一个提醒项'
-                    : `${leading.item.name} · ${
-                        leading.item.strength === 'strong' ? '强提醒' : '普通提醒'
-                      }`}
-              </div>
+              <div className="hero-meta">{heroMetaText}</div>
+              {quietNote !== null ? <div className="hero-quiet-note">{quietNote}</div> : null}
               <div className="ticks-head">
                 <span>本轮进度</span>
               </div>
@@ -1172,8 +1175,8 @@ export function App(): JSX.Element {
                       <Glyph glyph={item.glyph} size={16} />
                       {item.name}
                     </span>
-                    <span className="next-time" data-soon={due - now < 60_000}>
-                      {formatDuration(Math.max(0, due - now))}
+                    <span className="next-time" data-soon={effRemaining(due) < 60_000}>
+                      {formatDuration(effRemaining(due))}
                     </span>
                     <button
                       type="button"

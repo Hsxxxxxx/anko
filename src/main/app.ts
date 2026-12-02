@@ -29,7 +29,7 @@ export class AppController {
   private fullscreen: FullscreenWatcher | null = null;
   private mainWindow: BrowserWindow | null = null;
   private lastReminder: { name: string; glyph: ReminderItem['glyph']; at: number } | null = null;
-  private previewedItemId: string | null = null;
+  private previewedItemIds: string[] = [];
   // 正在计时活动的剩余秒数，提醒窗口的渲染进程每秒上报
   private activityRemaining: number | null = null;
   private forcedStops = 0;
@@ -41,26 +41,28 @@ export class AppController {
     this.scheduler = new Scheduler();
     this.overlay = new ReminderOverlay({
       getSettings: () => this.store.get(),
-      onComplete: (item) => {
-        this.stats.record(item);
+      onComplete: (items) => {
+        for (const item of items) {
+          this.stats.record(item);
+        }
         // 手动弹出的提醒按已完成处理：间隔从当前时间重新起算
-        if (item.id === this.previewedItemId) {
-          this.previewedItemId = null;
-          this.scheduler.completeItem(item.id);
+        const previews = this.previewedItemIds;
+        this.previewedItemIds = [];
+        const previewIds = items.filter((item) => previews.includes(item.id)).map((item) => item.id);
+        if (previewIds.length > 0) {
+          this.scheduler.completeItems(previewIds);
         }
         this.broadcastState();
       },
-      onSnooze: (itemId, minutes) => {
-        if (itemId === this.previewedItemId) {
-          this.previewedItemId = null;
+      onSnooze: (itemIds, minutes) => {
+        this.previewedItemIds = [];
+        for (const itemId of itemIds) {
+          this.scheduler.snooze(itemId, minutes);
         }
-        this.scheduler.snooze(itemId, minutes);
       },
-      onForceStop: (itemId) => {
-        if (itemId === this.previewedItemId) {
-          this.previewedItemId = null;
-        }
-        this.forcedStops += 1;
+      onForceStop: (itemIds) => {
+        this.previewedItemIds = [];
+        this.forcedStops += itemIds.length;
         this.broadcastState();
       },
       onDismiss: () => this.broadcastState(),
@@ -69,7 +71,7 @@ export class AppController {
         this.broadcastState();
       },
     });
-    this.scheduler.onDue = (item) => this.presentReminder(item);
+    this.scheduler.onDue = (batch) => this.presentGroup(batch, 'due');
     this.scheduler.onState = () => this.broadcastState();
   }
 
@@ -155,11 +157,15 @@ export class AppController {
     this.showMainWindow();
   }
 
-  /** 记录一次响起的提醒，用于桌面宠物展示最近提醒时间 */
-  private presentReminder(item: ReminderItem): void {
-    this.lastReminder = { name: item.name, glyph: item.glyph, at: Date.now() };
+  /** 记录一组同时响起的提醒，用于桌面宠物展示最近提醒时间 */
+  private presentGroup(items: ReminderItem[], kind: 'due' | 'preview'): void {
+    const lead = items[0];
+    if (lead === undefined) {
+      return;
+    }
+    this.lastReminder = { name: lead.name, glyph: lead.glyph, at: Date.now() };
     this.broadcastState();
-    this.overlay.present(item);
+    this.overlay.presentGroup(items, kind);
   }
 
   /** 立刻弹一次提醒，用于确认提醒效果；完成后按已完成重排间隔 */
@@ -171,13 +177,13 @@ export class AppController {
     if (this.fullscreen?.isCursorDisplayFullscreen()) {
       return;
     }
-    // 弹「下一次提醒」卡片上展示的那一项：卡片写什么，点击就弹什么
-    const item = this.leadingItem();
-    if (item === undefined) {
+    // 弹「下一次提醒」卡片上展示的那一组：卡片写什么，点击就弹什么
+    const items = this.leadingBatch();
+    if (items.length === 0) {
       return;
     }
-    this.previewedItemId = item.id;
-    this.presentReminder(item);
+    this.previewedItemIds = items.map((item) => item.id);
+    this.presentGroup(items, 'preview');
   }
 
   /** 预览「接下来的提醒」列表里指定的一项 */
@@ -192,14 +198,14 @@ export class AppController {
     if (item === undefined) {
       return;
     }
-    this.previewedItemId = item.id;
-    this.presentReminder(item);
+    this.previewedItemIds = [item.id];
+    this.presentGroup([item], 'preview');
   }
 
-  /** 启用项中到期最早的一项，即「下一次提醒」卡片展示的项目 */
-  private leadingItem(): ReminderItem | undefined {
+  /** 启用项中最早到期的一组（同一时刻到期的全部项），即「下一次提醒」卡片展示的内容 */
+  private leadingBatch(): ReminderItem[] {
     const nextDue = this.scheduler.getState().nextDue;
-    let leader: ReminderItem | undefined;
+    let items: ReminderItem[] = [];
     let leaderDue = Number.POSITIVE_INFINITY;
     for (const item of this.store.get().items) {
       if (!item.enabled) {
@@ -210,11 +216,13 @@ export class AppController {
         continue;
       }
       if (due < leaderDue) {
-        leader = item;
         leaderDue = due;
+        items = [item];
+      } else if (due === leaderDue) {
+        items.push(item);
       }
     }
-    return leader;
+    return items;
   }
 
   /** 屏幕锁定：冻结调度并收掉正在展示的提醒（不记完成），人不在屏幕前，提醒留不住也等不起 */
@@ -225,7 +233,7 @@ export class AppController {
     console.log('[app] screen locked, freezing scheduler');
     this.scheduler.setScreenLocked(true);
     this.overlay.closeAll();
-    this.previewedItemId = null;
+    this.previewedItemIds = [];
     this.activityRemaining = null;
     this.tray?.refreshMenu();
     this.broadcastState();
@@ -296,14 +304,14 @@ export class AppController {
 
   /** 延后当前最早到期的提醒项 */
   snoozeNext(): void {
-    this.previewedItemId = null;
+    this.previewedItemIds = [];
     this.scheduler.snoozeNext(this.store.get().snoozeMinutes);
     this.broadcastState();
   }
 
   /** 所有提醒项从当前时间重新起算 */
   resetTimers(): void {
-    this.previewedItemId = null;
+    this.previewedItemIds = [];
     this.scheduler.resetTimers();
     this.broadcastState();
   }
@@ -375,7 +383,7 @@ export class AppController {
           },
           isPaused: () => this.scheduler.isPaused(),
           isScreenLocked: () => this.scheduler.isScreenLocked(),
-          hasActiveReminder: () => this.overlay.activeReminderId !== null,
+          hasActiveReminder: () => this.overlay.activeReminderIds.length > 0,
           previewReminder: () => this.previewReminder(),
           resetTimers: () => this.resetTimers(),
           requestQuit: () => this.requestQuit(),
@@ -420,21 +428,19 @@ export class AppController {
 
   getState(): AppState {
     const scheduler = this.scheduler.getState();
+    const activeIds = this.overlay.activeReminderIds;
+    const lead = this.overlay.activeItem;
     return {
-      scheduler: { ...scheduler, activeReminderId: this.overlay.activeReminderId },
+      scheduler: { ...scheduler, activeReminderIds: activeIds },
       forcedStops: this.forcedStops,
       lastReminder: this.lastReminder,
       nextReminder: this.nextReminder(scheduler),
-      activeReminder: (() => {
-        const active = this.overlay.activeItem;
-        return active === null ? null : { name: active.name, glyph: active.glyph };
-      })(),
+      activeReminder: lead === null ? null : { name: lead.name, glyph: lead.glyph },
       activeActivity: (() => {
-        const active = this.overlay.activeItem;
-        if (active === null || this.activityRemaining === null) {
+        if (lead === null || this.activityRemaining === null) {
           return null;
         }
-        return { glyph: active.glyph, remainingSeconds: this.activityRemaining };
+        return { glyph: lead.glyph, remainingSeconds: this.activityRemaining };
       })(),
       stats: this.stats.get(),
       petType: this.store.get().petType,
@@ -443,7 +449,7 @@ export class AppController {
     };
   }
 
-  /** 最早到期且已启用的提醒项 */
+  /** 最早到期且已启用的提醒组，batchCount 为同一时刻到期的项数 */
   private nextReminder(scheduler: { nextDue: Record<string, number> }): NextReminder | null {
     let next: NextReminder | null = null;
     for (const item of this.store.get().items) {
@@ -462,7 +468,10 @@ export class AppController {
           strength: item.strength,
           due,
           intervalMinutes: item.intervalMinutes,
+          batchCount: 1,
         };
+      } else if (due === next.due) {
+        next.batchCount += 1;
       }
     }
     return next;
@@ -548,7 +557,7 @@ export class AppController {
 
   /** 0 表示离提醒还早，1 表示提醒正在进行 */
   private reminderProximity(state: AppState): number {
-    if (state.scheduler.activeReminderId !== null) {
+    if (state.scheduler.activeReminderIds.length > 0) {
       return 1;
     }
     let earliest: number | null = null;
@@ -571,7 +580,7 @@ export class AppController {
   }
 
   private tooltipText(state: AppState): string {
-    if (state.scheduler.activeReminderId !== null) {
+    if (state.scheduler.activeReminderIds.length > 0) {
       return '安叩 · 提醒进行中';
     }
     if (state.scheduler.screenLocked) {
@@ -585,7 +594,7 @@ export class AppController {
       return `安叩 · 暂停中，${formatClock(pausedUntil)} 恢复`;
     }
     if (state.scheduler.quietUntil !== null) {
-      return '安叩 · 免打扰中';
+      return `安叩 · 免打扰中，${formatClock(state.scheduler.quietUntil)} 恢复计时`;
     }
     let earliest: number | null = null;
     let name = '';

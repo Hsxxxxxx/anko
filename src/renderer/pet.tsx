@@ -129,12 +129,14 @@ function PetView(): JSX.Element {
   const now = state === null ? Date.now() : state.scheduler.now;
   const next = state?.nextReminder ?? null;
   const pausedUntil = state?.scheduler.pausedUntil ?? null;
+  const quietUntil = state?.scheduler.quietUntil ?? null;
   const isPaused = pausedUntil !== null && pausedUntil > now;
-  const isQuiet = (state?.scheduler.quietUntil ?? null) !== null;
-  const isActive = (state?.scheduler.activeReminderId ?? null) !== null;
+  const isQuiet = quietUntil !== null && quietUntil > now;
+  const isActive = (state?.scheduler.activeReminderIds ?? []).length > 0;
   const isLocked = state?.scheduler.screenLocked ?? false;
   const stageInfo = groveStageInfo(state?.stats.total ?? 0, state?.petType ?? 'sprout');
-  const remaining = next === null ? null : next.due - now;
+  // 免打扰中倒计时冻结，剩余量按恢复时刻起算
+  const remaining = next === null ? null : next.due - (isQuiet ? quietUntil : now);
   const isSoon = remaining !== null && remaining >= 0 && remaining <= SOON_MS;
 
   // 阶段提升：保留旧形象 1 秒，闪白处换成新阶段，整段演出 2.2 秒
@@ -289,14 +291,16 @@ function PetView(): JSX.Element {
       </div>
     );
   } else if (petState === 'quiet') {
-    tooltip = `安叩 · ${stageTag} · 免打扰中`;
+    const quietLine = quietUntil === null ? '' : `${formatTime(quietUntil)} 恢复计时`;
+    tooltip = quietUntil === null ? `安叩 · ${stageTag} · 免打扰中` : `安叩 · ${stageTag} · 免打扰中，${formatTime(quietUntil)} 恢复计时`;
     bubble = (
       <div className="pet-bubble">
         <div className="pet-bubble-line" data-tone="soft">免打扰中</div>
+        {quietLine !== '' ? <div className="pet-bubble-name">{quietLine}</div> : null}
       </div>
     );
   } else if (next !== null) {
-    tooltip = `安叩 · 下次：${next.name}，${minutes} 分钟后`;
+    tooltip = `安叩 · 下次：${next.name}${next.batchCount > 1 ? ` 等 ${next.batchCount} 项` : ''}，${minutes} 分钟后`;
     bubble = (
       <div className="pet-bubble">
         <div className="pet-bubble-line num" data-tone={petState === 'soon' ? 'alert' : undefined}>
@@ -305,6 +309,7 @@ function PetView(): JSX.Element {
         <div className="pet-bubble-name">
           <Glyph glyph={next.glyph} size={11} />
           {next.name}
+          {next.batchCount > 1 ? ` 等${next.batchCount}项` : ''}
         </div>
       </div>
     );

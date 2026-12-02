@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, JSX, MouseEvent as ReactMouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { OverlayAction, OverlayPayload } from '../shared/types';
+import type { OverlayAction, OverlayPayload, ReminderItem } from '../shared/types';
 import { PET_SPECIES_LABELS } from '../shared/settings';
 import { formatCountdown, remainingActivityMs } from '../shared/time';
 import { BellIcon, Glyph } from './icons';
@@ -45,6 +45,22 @@ function clockText(): string {
   return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 }
 
+/** 合并组里的单条提醒项：图标、名称、一句话 */
+function ItemRow({ item, size }: { item: ReminderItem; size: 'card' | 'strong' }): JSX.Element {
+  const prefix = size === 'card' ? 'card-item' : 'strong-item';
+  return (
+    <li className={`${prefix}-row`}>
+      <span className={`${prefix}-glyph`}>
+        <Glyph glyph={item.glyph} size={size === 'card' ? 16 : 19} />
+      </span>
+      <span className={`${prefix}-text`}>
+        <span className={`${prefix}-name`}>{item.name}</span>
+        <span className={`${prefix}-msg`}>{item.message}</span>
+      </span>
+    </li>
+  );
+}
+
 function OverlayView(): JSX.Element {
   const [payload, setPayload] = useState<OverlayPayload | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -55,51 +71,68 @@ function OverlayView(): JSX.Element {
   const [presentAt, setPresentAt] = useState(Date.now());
   const alerter = useRef(createPageAlerter());
   const dingTimer = useRef<number | null>(null);
-  const lastItemIdRef = useRef('');
+  const lastIdsRef = useRef('');
+  const startedAtRef = useRef<number | null>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
 
   const send = useCallback((action: OverlayAction) => {
     window.anko.sendOverlayAction(action);
   }, []);
 
-  /** 活动开始：提示音停止，所需时长从此刻计时，走满时播一次完成叮声 */
-  const startActivity = useCallback((target: OverlayPayload, at: number) => {
+  const setStarted = useCallback((at: number | null) => {
+    startedAtRef.current = at;
     setStartedAt(at);
-    if (target.soundEnabled) {
-      alerter.current.stop();
-    }
+  }, []);
+
+  const scheduleDing = useCallback((seconds: number, at: number, soundEnabled: boolean) => {
     if (dingTimer.current !== null) {
       window.clearTimeout(dingTimer.current);
       dingTimer.current = null;
     }
+    const delay = Math.max(0, seconds * 1000 - (Date.now() - at));
     dingTimer.current = window.setTimeout(() => {
       dingTimer.current = null;
-      if (target.soundEnabled) {
+      if (soundEnabled) {
         alerter.current.ding();
       }
-    }, target.item.durationSeconds * 1000);
+    }, delay);
   }, []);
+
+  /** 活动开始：提示音停止，所需时长从此刻计时，走满时播一次完成叮声 */
+  const startActivity = useCallback(
+    (target: OverlayPayload, at: number) => {
+      setStarted(at);
+      if (target.soundEnabled) {
+        alerter.current.stop();
+      }
+      scheduleDing(target.totalDurationSeconds, at, target.soundEnabled);
+    },
+    [scheduleDing, setStarted],
+  );
 
   const adoptPayload = useCallback(
     (next: OverlayPayload) => {
-      const changed = next.item.id !== lastItemIdRef.current;
+      const ids = next.items.map((candidate) => candidate.id).join('|');
+      const changed = ids !== lastIdsRef.current;
+      const started = startedAtRef.current !== null;
       if (changed) {
-        lastItemIdRef.current = next.item.id;
-        if (dingTimer.current !== null) {
-          window.clearTimeout(dingTimer.current);
-          dingTimer.current = null;
+        lastIdsRef.current = ids;
+        if (started) {
+          // 展示中的组扩大：活动计时继续，完成叮声按新的总时长重排
+          scheduleDing(next.totalDurationSeconds, startedAtRef.current as number, next.soundEnabled);
+        } else {
+          setStarted(null);
+          setPresentAt(Date.now());
         }
-        setStartedAt(null);
-        setPresentAt(Date.now());
       }
       setPayload(next);
       setConfirming(false);
       // 打开自动开始时，提醒一出现就直接进入计时
-      if (next.autoStart && next.item.durationSeconds > 0) {
+      if (next.autoStart && next.totalDurationSeconds > 0 && !started) {
         startActivity(next, Date.now());
       }
     },
-    [startActivity],
+    [scheduleDing, setStarted, startActivity],
   );
 
   useEffect(() => {
@@ -201,7 +234,7 @@ function OverlayView(): JSX.Element {
     if (payload === null || payload.strong) {
       return;
     }
-    const durationMs = payload.item.durationSeconds * 1000;
+    const durationMs = payload.totalDurationSeconds * 1000;
     const base = presentAt + payload.dismissSeconds * 1000;
     const dismissAt = startedAt === null ? base : Math.max(base, startedAt + durationMs + CARD_GRACE_MS);
     const timer = window.setTimeout(() => send('dismiss'), Math.max(0, dismissAt - Date.now()));
@@ -210,7 +243,7 @@ function OverlayView(): JSX.Element {
 
   // 每秒向主进程上报活动计时剩余秒数：桌面宠物据此做喝水、深呼吸等休息动作
   useEffect(() => {
-    if (payload === null || payload.item.durationSeconds === 0) {
+    if (payload === null || payload.totalDurationSeconds === 0) {
       return;
     }
     const report = (): void => {
@@ -218,7 +251,7 @@ function OverlayView(): JSX.Element {
         window.anko.sendOverlayActivity(0);
         return;
       }
-      const leftMs = remainingActivityMs(payload.item.durationSeconds, Date.now() - startedAt);
+      const leftMs = remainingActivityMs(payload.totalDurationSeconds, Date.now() - startedAt);
       window.anko.sendOverlayActivity(Math.max(0, Math.ceil(leftMs / 1000)));
     };
     report();
@@ -250,19 +283,25 @@ function OverlayView(): JSX.Element {
     return <div className="overlay-shell" />;
   }
 
-  const { item } = payload;
-  const durationMs = item.durationSeconds * 1000;
-  const hasActivity = item.durationSeconds > 0;
+  const items = payload.items;
+  const item = items[0];
+  if (item === undefined) {
+    return <div className="overlay-shell" />;
+  }
+  const isBatch = items.length > 1;
+  const durationSeconds = payload.totalDurationSeconds;
+  const durationMs = durationSeconds * 1000;
+  const hasActivity = durationSeconds > 0;
   const started = startedAt !== null;
   const activityLeftMs = hasActivity
-    ? remainingActivityMs(item.durationSeconds, started ? Date.now() - startedAt : 0)
+    ? remainingActivityMs(durationSeconds, started ? Date.now() - startedAt : 0)
     : 0;
   const completeLocked = hasActivity && (started ? activityLeftMs > 0 : true);
   // 计时等待中：短时长按钮像水一样从左往右填满，长时长跟着深呼吸的节奏起伏
   const timingAnim: 'fill' | 'breathe' | undefined =
-    hasActivity && started && activityLeftMs > 0 ? (item.durationSeconds <= 10 ? 'fill' : 'breathe') : undefined;
+    hasActivity && started && activityLeftMs > 0 ? (durationSeconds <= 10 ? 'fill' : 'breathe') : undefined;
   const fillStyle: CSSProperties | undefined =
-    timingAnim === 'fill' ? ({ '--fill-duration': `${item.durationSeconds}s` } as CSSProperties) : undefined;
+    timingAnim === 'fill' ? ({ '--fill-duration': `${durationSeconds}s` } as CSSProperties) : undefined;
 
   if (!payload.strong) {
     const nowMs = Date.now();
@@ -290,17 +329,28 @@ function OverlayView(): JSX.Element {
           ? `活动还需 ${formatCountdown(activityLeftMs)}`
           : `${cardLeftSec} 秒后自动消失`;
     return (
-      <div className="card-shell">
+      <div className={`card-shell${isBatch ? ' card-batch' : ''}`}>
         <div className="card-top drag-handle" onMouseDown={startDrag}>
           <span className="card-name">
             <span className="card-glyph">
               <Glyph glyph={item.glyph} size={18} />
             </span>
-            {item.name}
+            {isBatch ? `${items.length} 项提醒` : item.name}
           </span>
           <span className="card-count num">{counter}</span>
         </div>
-        <p className="card-message">{item.message}</p>
+        {isBatch ? (
+          <ul className="card-item-list">
+            {items.map((entry) => (
+              <ItemRow key={entry.id} item={entry} size="card" />
+            ))}
+          </ul>
+        ) : (
+          <p className="card-message">{item.message}</p>
+        )}
+        {isBatch ? (
+          <p className="card-batch-hint">完成将同时记录 {items.length} 项提醒</p>
+        ) : null}
         <div className="card-meter">
           <span style={{ width: `${(ratio * 100).toFixed(1)}%` }} />
         </div>
@@ -317,7 +367,7 @@ function OverlayView(): JSX.Element {
               disabled={completeLocked}
               onClick={() => send('complete')}
             >
-              {completeLocked ? `已完成 ${formatCountdown(activityLeftMs)}` : '已完成'}
+              {completeLocked ? `已完成 ${formatCountdown(activityLeftMs)}` : isBatch ? `完成 ${items.length} 项` : '已完成'}
             </button>
           )}
           <button className="btn" onClick={() => send('snooze')}>
@@ -329,7 +379,7 @@ function OverlayView(): JSX.Element {
   }
 
   return (
-    <div className="overlay-shell">
+    <div className={`overlay-shell${isBatch ? ' overlay-batch' : ''}`}>
       <div className="overlay-top drag-handle" onMouseDown={startDrag}>
         <span>
           安叩 <span className="tag-strong">强提醒</span>
@@ -337,13 +387,28 @@ function OverlayView(): JSX.Element {
         <span className="clock num">{now}</span>
       </div>
 
-      <div className="strong-head">
-        <span className="overlay-glyph">
-          <Glyph glyph={item.glyph} size={28} />
-        </span>
-        <h1 className="overlay-title">{item.name}</h1>
-      </div>
-      <p className="overlay-message">{item.message}</p>
+      {isBatch ? (
+        <>
+          <div className="strong-batch-head">
+            <span className="strong-batch-count">{items.length} 项提醒同时到期</span>
+          </div>
+          <ul className="strong-item-list">
+            {items.map((entry) => (
+              <ItemRow key={entry.id} item={entry} size="strong" />
+            ))}
+          </ul>
+        </>
+      ) : (
+        <>
+          <div className="strong-head">
+            <span className="overlay-glyph">
+              <Glyph glyph={item.glyph} size={28} />
+            </span>
+            <h1 className="overlay-title">{item.name}</h1>
+          </div>
+          <p className="overlay-message">{item.message}</p>
+        </>
+      )}
       {hasActivity && !started ? (
         <p className="overlay-hint">
           点「开始」后计时 {formatCountdown(durationMs)}，「我已完成」才可点击
@@ -379,7 +444,7 @@ function OverlayView(): JSX.Element {
             disabled={completeLocked}
             onClick={() => send('complete')}
           >
-            {completeLocked ? `我已完成（${formatCountdown(activityLeftMs)}）` : '我已完成'}
+            {completeLocked ? `我已完成（${formatCountdown(activityLeftMs)}）` : isBatch ? `完成 ${items.length} 项` : '我已完成'}
           </button>
         )}
         <div className="obtn-row">
@@ -395,7 +460,9 @@ function OverlayView(): JSX.Element {
       <div className="overlay-foot">
         {payload.queueLength > 0
           ? `还有 ${payload.queueLength} 条提醒等待处理`
-          : `太棒了！${PET_SPECIES_LABELS[payload.petType]} ${item.intervalMinutes} 分钟后再来提醒你~`}
+          : isBatch
+            ? `完成将同时记录 ${items.length} 项提醒`
+            : `太棒了！${PET_SPECIES_LABELS[payload.petType]} ${item.intervalMinutes} 分钟后再来提醒你~`}
       </div>
 
       {confirming ? (

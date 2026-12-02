@@ -928,6 +928,131 @@ async function main() {
     );
     record('设置写入配置文件', savedPath);
 
+    // 同一时刻到期的提醒项合并成一个弹窗：先做强提醒合并，再验普通卡片合并
+    const setItemInterval = (name, value) =>
+      mainClient.evaluate(`(() => {
+        const input = document.querySelector('input[aria-label="${name} 的提醒间隔"]');
+        if (input === null) return false;
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(input, '${value}');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+    const settingsState = () => {
+      if (!fs.existsSync(savedPath)) {
+        return null;
+      }
+      return JSON.parse(fs.readFileSync(savedPath, 'utf8'));
+    };
+    const resetTimersViaPanel = async () => {
+      await mainClient.evaluate('void window.anko.togglePetPanel()');
+      const resetPanelTarget = await waitForTarget(port, (target) => target.url.endsWith('panel.html'));
+      const resetPanelClient = new CdpClient(resetPanelTarget.webSocketDebuggerUrl);
+      await resetPanelClient.connect();
+      try {
+        await waitFor(async () => (await resetPanelClient.evaluate(`document.body.innerText.includes('重置计时')`)) === true);
+        assert.equal(await resetPanelClient.evaluate(clickByText('重置计时')), true, '快捷面板应提供重置计时');
+      } finally {
+        void resetPanelClient.evaluate('void window.anko.closePetPanel()').catch(() => {});
+        await waitFor(async () => (await listTargets(port)).every((target) => !target.url.endsWith('panel.html')));
+        resetPanelClient.close();
+      }
+    };
+
+    step('强提醒合并弹窗');
+    // 护眼间隔改成与喝水相同，重置计时后两项同一时刻到期
+    assert.equal(await mainClient.evaluate(clickByLabel('启用 护眼休息')), true);
+    await waitFor(async () => settingsState()?.items.some((item) => item.id === 'preset-eye' && item.enabled) === true, 10_000);
+    assert.equal(await setItemInterval('护眼休息', 15), true, '应能取到护眼休息的间隔输入框');
+    await waitFor(
+      async () =>
+        settingsState()?.items.some((item) => item.id === 'preset-eye' && item.intervalMinutes === 15) === true,
+      10_000,
+    );
+    await resetTimersViaPanel();
+    await waitFor(
+      async () => (await mainClient.evaluate(`document.querySelector('.hero-meta')?.textContent ?? ''`)).includes('2 项同时到期'),
+      10_000,
+    );
+    fs.writeFileSync(path.join(outputDir, '07a-hero-batch.png'), await mainClient.screenshot());
+    record('下一次提醒展示同时到期的提醒组', '2 项同时到期');
+
+    assert.equal(await mainClient.evaluate(clickByText('立即提醒一次')), true, '应能触发一次提醒');
+    const batchTarget = await waitForTarget(port, (target) => target.url.endsWith('overlay.html'));
+    const batchClient = new CdpClient(batchTarget.webSocketDebuggerUrl);
+    await batchClient.connect();
+    await waitFor(async () => (await batchClient.evaluate(`document.querySelector('.strong-item-list') !== null`)) === true);
+    await sleep(400);
+    const batchRowCount = await batchClient.evaluate(`document.querySelectorAll('.strong-item-row').length`);
+    assert.equal(batchRowCount, 2, '两个提醒项应合并在同一个清单里');
+    const batchText = await batchClient.evaluate('document.body.innerText');
+    assert.ok(batchText.includes('2 项提醒同时到期'), '合并弹窗应展示同刻到期的项数');
+    assert.ok(batchText.includes('喝水') && batchText.includes('护眼休息'), '清单应包含两个提醒项');
+    assert.ok(batchText.includes('完成 2 项'), '合并完成按钮应展示项数');
+    const batchViewport = await batchClient.evaluate('({ width: window.innerWidth, height: window.innerHeight })');
+    assert.ok(
+      batchViewport.height >= 360 && batchViewport.height < 600,
+      `合并强提醒窗口应比单项更高（单项 330），实际 ${batchViewport.height}`,
+    );
+    fs.writeFileSync(path.join(outputDir, '07b-batch-strong.png'), await batchClient.screenshot());
+    record('同一时刻到期的强提醒合并成一个弹窗', `${batchViewport.width}×${batchViewport.height}`);
+    void batchClient.evaluate(clickExact('完成 2 项')).catch(() => {});
+    await waitFor(async () => (await listTargets(port)).every((target) => !target.url.endsWith('overlay.html')));
+    batchClient.close();
+    // 整组完成：两项都重新按一个完整间隔起算，仍保持同一时刻到期
+    await waitFor(
+      async () => (await mainClient.evaluate(`document.querySelector('.hero-meta')?.textContent ?? ''`)).includes('2 项同时到期'),
+      10_000,
+    );
+    record('合并组的完成同时记录两个提醒项并各自重新起算');
+
+    step('普通提醒合并卡片');
+    // 只留两个普通提醒项且间隔相同，合并组走卡片形态
+    assert.equal(await mainClient.evaluate(clickByLabel('启用 喝水')), true);
+    assert.equal(await mainClient.evaluate(clickByLabel('启用 护眼休息')), true);
+    assert.equal(await mainClient.evaluate(clickByLabel('启用 拉伸肩颈')), true);
+    await waitFor(
+      async () => {
+        const saved = settingsState();
+        if (saved === null) {
+          return false;
+        }
+        const byId = Object.fromEntries(saved.items.map((item) => [item.id, item]));
+        return byId['preset-water']?.enabled === false && byId['preset-eye']?.enabled === false && byId['preset-stretch']?.enabled === true;
+      },
+      10_000,
+    );
+    assert.equal(await setItemInterval('拉伸肩颈', 60), true, '应能取到拉伸肩颈的间隔输入框');
+    await waitFor(
+      async () => settingsState()?.items.some((item) => item.id === 'preset-stretch' && item.intervalMinutes === 60) === true,
+      10_000,
+    );
+    await resetTimersViaPanel();
+    await waitFor(
+      async () => {
+        const hero = await mainClient.evaluate(`document.querySelector('.hero-meta')?.textContent ?? ''`);
+        return hero.includes('2 项同时到期') && hero.includes('普通提醒');
+      },
+      10_000,
+    );
+    assert.equal(await mainClient.evaluate(clickByText('立即提醒一次')), true, '应能触发一次提醒');
+    const cardBatchTarget = await waitForTarget(port, (target) => target.url.endsWith('overlay.html'));
+    const cardBatchClient = new CdpClient(cardBatchTarget.webSocketDebuggerUrl);
+    await cardBatchClient.connect();
+    await waitFor(async () => (await cardBatchClient.evaluate(`document.querySelector('.card-item-list') !== null`)) === true);
+    await sleep(400);
+    const cardRowCount = await cardBatchClient.evaluate(`document.querySelectorAll('.card-item-row').length`);
+    assert.equal(cardRowCount, 2, '两个提醒项应合并在同一个清单里');
+    const cardBatchText = await cardBatchClient.evaluate('document.body.innerText');
+    assert.ok(cardBatchText.includes('2 项提醒'), '合并卡片应展示项数');
+    assert.ok(cardBatchText.includes('起身活动') && cardBatchText.includes('拉伸肩颈'), '清单应包含两个提醒项');
+    assert.ok(cardBatchText.includes('完成将同时记录 2 项提醒'), '合并卡片应提示整组记录');
+    fs.writeFileSync(path.join(outputDir, '07c-batch-card.png'), await cardBatchClient.screenshot());
+    record('同一时刻到期的普通提醒合并成一张卡片');
+    void cardBatchClient.evaluate(clickByText('延后 5 分钟')).catch(() => {});
+    await waitFor(async () => (await listTargets(port)).every((target) => !target.url.endsWith('overlay.html')));
+    cardBatchClient.close();
+
     // 归位：设置页点归位后弹窗回到配置的位置
     step('弹窗归位');
     assert.equal(await mainClient.evaluate(clickByLabel('设置')), true);

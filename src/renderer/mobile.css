@@ -119,6 +119,12 @@ body {
   color: var(--ink-soft);
 }
 
+.hero-quiet-note {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--teal-deep);
+}
+
 .m-hero-ticks-head {
   justify-content: center;
   margin-top: 18px;
