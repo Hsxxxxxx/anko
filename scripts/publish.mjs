@@ -70,6 +70,19 @@ async function api(method, url, body) {
   return response.json();
 }
 
+// Node 的全局 fetch 只在 --use-env-proxy 下才走环境变量代理，代理存活时带代理参数重新执行自身
+if (process.env.HTTP_PROXY === undefined && (await proxyAvailable())) {
+  const child = spawnSync(process.execPath, ['--use-env-proxy', '--use-system-ca', process.argv[1]], {
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      HTTP_PROXY: `http://127.0.0.1:${PROXY_PORT}`,
+      HTTPS_PROXY: `http://127.0.0.1:${PROXY_PORT}`,
+    },
+  });
+  process.exit(child.status ?? 1);
+}
+
 // 1) 推送 main 分支；本机代理存活时走代理
 const useProxy = await proxyAvailable();
 const proxyArgs = useProxy
