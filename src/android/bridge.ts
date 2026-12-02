@@ -150,10 +150,12 @@ export function installAndroidBridge(): void {
       return;
     }
     if (quietFrozeAt !== null) {
-      const freezeAt = quietFrozeAt;
       quietFrozeAt = null;
-      for (const [id, due] of dueMap) {
-        dueMap.set(id, now + Math.max(0, due - freezeAt));
+      for (const item of settings.items) {
+        if (!item.enabled) {
+          continue;
+        }
+        dueMap.set(item.id, now + item.intervalMinutes * 60_000);
       }
       persistDue();
     }
@@ -172,8 +174,8 @@ export function installAndroidBridge(): void {
       }
       const old = dueMap.get(item.id);
       const oldItem = previous?.items.find((candidate) => candidate.id === item.id);
-      // 免打扰中按有效时间比较：冻结的到期时间在真实时钟里已经过去，但在恢复时间线上仍待触发
-      if (old !== undefined && oldItem !== undefined && oldItem.intervalMinutes === item.intervalMinutes && effectiveDue(old, quietUntil, quietFrozeAt) > now) {
+      // 免打扰中按有效时间比较：时段内所有到期时间都平移到时段结束加一个间隔
+      if (old !== undefined && oldItem !== undefined && oldItem.intervalMinutes === item.intervalMinutes && effectiveDue(old, quietUntil, oldItem.intervalMinutes * 60_000) > now) {
         kept.set(item.id, old);
       } else {
         kept.set(item.id, rescheduleFrom(item.intervalMinutes, base));
@@ -286,8 +288,12 @@ export function installAndroidBridge(): void {
     const now = Date.now();
     const frozen = quietFrozeAt !== null && quietUntil !== null;
     const nextDue: Record<string, number> = {};
-    for (const [id, due] of dueMap) {
-      nextDue[id] = frozen ? effectiveDue(due, quietUntil, quietFrozeAt) : due;
+    for (const item of settings?.items ?? []) {
+      const due = dueMap.get(item.id);
+      if (due === undefined) {
+        continue;
+      }
+      nextDue[item.id] = frozen ? effectiveDue(due, quietUntil, item.intervalMinutes * 60_000) : due;
     }
     const active = activeQueue[0];
     const nextReminder = (() => {

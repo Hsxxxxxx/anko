@@ -594,7 +594,7 @@ export class AppController {
       return `安叩 · 暂停中，${formatClock(pausedUntil)} 恢复`;
     }
     if (state.scheduler.quietUntil !== null) {
-      return `安叩 · 免打扰中，${formatClock(state.scheduler.quietUntil)} 恢复计时`;
+      return `安叩 · 免打扰中，${formatClock(state.scheduler.quietUntil)} 重新计时`;
     }
     let earliest: number | null = null;
     let name = '';

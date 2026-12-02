@@ -39,6 +39,12 @@ export function formatClock(totalMinutes: number): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 
+/** 把时间戳格式化为当地时间 'HH:mm' */
+export function formatTimestampClock(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
 function atMinute(base: Date, minutes: number): number {
   const midnight = new Date(base.getFullYear(), base.getMonth(), base.getDate());
   return midnight.getTime() + minutes * 60_000;

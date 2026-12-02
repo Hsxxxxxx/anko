@@ -18,22 +18,14 @@ test('到时间时触发并按原节奏安排下一次', () => {
 });
 
 test('非免打扰时有效触发时间就是到期时间', () => {
-  assert.equal(effectiveDue(1_000_000, null, null), 1_000_000);
-  assert.equal(effectiveDue(1_000_000, 2_000_000, null), 1_000_000);
+  assert.equal(effectiveDue(1_000_000, null, 600_000), 1_000_000);
 });
 
-test('免打扰中有效触发时间按冻结剩余量平移到时段结束之后', () => {
-  const freezeAt = 1_000_000;
-  const quietUntil = freezeAt + 3_600_000;
-  // 冻结时还剩 10 分钟
-  assert.equal(effectiveDue(freezeAt + 600_000, quietUntil, freezeAt), quietUntil + 600_000);
-});
-
-test('免打扰开始前已到期的项在时段结束时立即触发', () => {
-  const freezeAt = 1_000_000;
-  const quietUntil = freezeAt + 3_600_000;
-  assert.equal(effectiveDue(freezeAt - 5_000, quietUntil, freezeAt), quietUntil);
-  assert.equal(effectiveDue(freezeAt, quietUntil, freezeAt), quietUntil);
+test('免打扰中有效触发时间从时段结束重新计一个完整间隔', () => {
+  const quietUntil = 10_000_000;
+  // 与原到期时间无关，时段结束后一律从完整间隔重新计时
+  assert.equal(effectiveDue(quietUntil - 600_000, quietUntil, 600_000), quietUntil + 600_000);
+  assert.equal(effectiveDue(quietUntil - 1_000, quietUntil, 1_800_000), quietUntil + 1_800_000);
 });
 
 test('重新排期从当前时间开始', () => {
@@ -76,7 +68,7 @@ test('已到期的提醒立即排一次，后续按间隔外推', () => {
   assert.deepEqual(times, [0, 15, 30, 45, 60, 75, 90, 105, 120].map((minutes) => now + minutes * 60_000));
 });
 
-test('免打扰时段内的通知时刻平移到时段结束', () => {
+test('免打扰时段内的通知时刻平移到时段结束加一个间隔', () => {
   const at = (day: number, hour: number, minute: number) => new Date(2026, 10, day, hour, minute).getTime();
   const quiet = [{ start: '22:00', end: '08:00' }];
   const times = notificationOccurrences({
@@ -87,7 +79,21 @@ test('免打扰时段内的通知时刻平移到时段结束', () => {
     maxAheadMs: 24 * 60 * 60_000,
     maxOccurrences: 4,
   });
-  assert.deepEqual(times, [at(2, 20, 0), at(3, 8, 0), at(3, 10, 0), at(3, 12, 0)]);
+  assert.deepEqual(times, [at(2, 20, 0), at(3, 10, 0), at(3, 12, 0), at(3, 14, 0)]);
+});
+
+test('免打扰已经开始时首个通知时刻取时段结束加一个间隔', () => {
+  const at = (day: number, hour: number, minute: number) => new Date(2026, 10, day, hour, minute).getTime();
+  const quiet = [{ start: '22:00', end: '08:00' }];
+  const times = notificationOccurrences({
+    dueAt: at(2, 23, 0),
+    intervalMinutes: 30,
+    now: at(2, 22, 30),
+    quietRanges: quiet,
+    maxAheadMs: 24 * 60 * 60_000,
+    maxOccurrences: 3,
+  });
+  assert.deepEqual(times, [at(3, 8, 30), at(3, 9, 0), at(3, 9, 30)]);
 });
 
 test('间隔非法时不生成通知时刻', () => {

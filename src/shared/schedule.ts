@@ -25,14 +25,14 @@ export function decideDue(params: {
 }
 
 /**
- * 冻结调度下的实际下次触发时间：免打扰期间到期时间静止，
- * 恢复后从冻结时刻的剩余时间继续，因此触发点被整体后移。
+ * 免打扰时段内的实际触发时间：时段内倒计时静止，
+ * 时段结束后从完整间隔重新开始计时。
  */
-export function effectiveDue(dueAt: number, quietUntil: number | null, quietFrozeAt: number | null): number {
-  if (quietUntil === null || quietFrozeAt === null) {
+export function effectiveDue(dueAt: number, quietUntil: number | null, intervalMs: number): number {
+  if (quietUntil === null) {
     return dueAt;
   }
-  return quietUntil + Math.max(0, dueAt - quietFrozeAt);
+  return quietUntil + intervalMs;
 }
 
 /** 新的间隔生效后，从当前时间重新计算下一次触发 */
@@ -51,21 +51,21 @@ export function tickProgress(remainingMs: number, totalMs: number, count: number
   return Array.from({ length: safeCount }, (_, index) => filled > index);
 }
 
-/** 落在免打扰时段内的时刻平移到该时段结束，与调度器的冻结语义一致 */
-function shiftOutOfQuiet(time: number, quietRanges: ClockRange[]): number {
+/** 落在免打扰时段内的时刻平移到时段结束加一个完整间隔，与调度器的重启语义一致 */
+function shiftOutOfQuiet(time: number, quietRanges: ClockRange[], intervalMs: number): number {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const window = resolveQuietWindow(new Date(time), quietRanges);
     if (!window.active || window.end === null) {
       return time;
     }
-    time = window.end;
+    time = window.end + intervalMs;
   }
   return time;
 }
 
 /**
  * 为系统通知生成未来的触发时刻：从当前到期时间起按间隔逐个外推，
- * 落在免打扰时段内的时刻平移到时段结束，超出视野或条数上限即停止。
+ * 落在免打扰时段内的时刻平移到时段结束加一个间隔，超出视野或条数上限即停止。
  */
 export function notificationOccurrences(params: {
   dueAt: number;
@@ -81,13 +81,13 @@ export function notificationOccurrences(params: {
   }
   const step = intervalMinutes * 60_000;
   const out: number[] = [];
-  let time = dueAt <= now ? now : shiftOutOfQuiet(dueAt, quietRanges);
+  let time = shiftOutOfQuiet(dueAt <= now ? now : dueAt, quietRanges, step);
   while (out.length < maxOccurrences) {
     if (time - now > maxAheadMs) {
       break;
     }
     out.push(time);
-    time = shiftOutOfQuiet(time + step, quietRanges);
+    time = shiftOutOfQuiet(time + step, quietRanges, step);
   }
   return out;
 }

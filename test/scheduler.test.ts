@@ -69,7 +69,7 @@ test('同一时刻到期的多个提醒项合并成一组触发', (t) => {
   scheduler.stop();
 });
 
-test('免打扰中停止计时，离开免打扰后从冻结的剩余时间继续', (t) => {
+test('免打扰中停止计时，离开免打扰后重新计一个完整间隔', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
   const fired: string[][] = [];
   const scheduler = new Scheduler();
@@ -77,7 +77,7 @@ test('免打扰中停止计时，离开免打扰后从冻结的剩余时间继�
   scheduler.applySettings(settingsWith({ quietRanges: ALWAYS_QUIET }));
   scheduler.start();
 
-  // 冻结时剩余一个完整间隔，免打扰中剩余量保持静止
+  // 免打扰中剩余量按一个完整间隔显示并保持静止
   t.mock.timers.tick(30_000);
   assert.deepEqual(fired, [], '免打扰中不应触发');
   const first = scheduler.getState();
@@ -86,15 +86,15 @@ test('免打扰中停止计时，离开免打扰后从冻结的剩余时间继�
   const second = scheduler.getState();
   const frozenRemaining2 = (second.nextDue['water'] ?? 0) - (second.quietUntil ?? 0);
   assert.equal(frozenRemaining2, frozenRemaining1, '免打扰中剩余量应保持静止');
-  assert.ok(frozenRemaining1 > 59_000 && frozenRemaining1 <= 60_000, '冻结的剩余量应约为一个完整间隔');
+  assert.equal(frozenRemaining1, 60_000, '免打扰中的剩余量应是一个完整间隔');
 
-  // 去掉免打扰时段即恢复：从冻结的剩余时间继续计时
+  // 去掉免打扰时段即恢复：重新计一个完整间隔
   t.mock.timers.tick(60_000);
   scheduler.applySettings(settingsWith());
   assert.deepEqual(fired, [], '恢复瞬间不应立刻触发');
   const resumed = scheduler.getState();
   const remaining = (resumed.nextDue['water'] ?? 0) - resumed.now;
-  assert.ok(remaining > 59_000 && remaining <= 60_000 + 1_000, '恢复后应继续走冻结时的剩余时间');
+  assert.ok(remaining > 59_000 && remaining <= 60_000 + 1_000, '恢复后应重新计一个完整间隔');
 
   t.mock.timers.tick(59_000);
   assert.deepEqual(fired, [], '剩余时间未走完不应触发');
@@ -104,7 +104,7 @@ test('免打扰中停止计时，离开免打扰后从冻结的剩余时间继�
   scheduler.stop();
 });
 
-test('免打扰开始时未走完的剩余量在恢复后保留', (t) => {
+test('免打扰开始时未走完的剩余量在恢复后按完整间隔重新计时', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
   const fired: string[][] = [];
   const scheduler = new Scheduler();
@@ -119,14 +119,14 @@ test('免打扰开始时未走完的剩余量在恢复后保留', (t) => {
   assert.deepEqual(fired, [], '免打扰中不应触发');
   const quiet = scheduler.getState();
   const frozenRemaining = (quiet.nextDue['water'] ?? 0) - (quiet.quietUntil ?? 0);
-  assert.ok(frozenRemaining >= 29_000 && frozenRemaining <= 30_000, '冻结的剩余量应约为 30 秒');
+  assert.equal(frozenRemaining, 60_000, '免打扰中的剩余量应是一个完整间隔');
 
-  // 恢复后 30 秒内不应触发，30 秒后触发
+  // 恢复后不计未走完的 30 秒，走满一个完整间隔后触发
   scheduler.applySettings(settingsWith());
   t.mock.timers.tick(29_000);
-  assert.deepEqual(fired, [], '冻结剩余量未走完不应触发');
-  t.mock.timers.tick(1_000);
-  assert.equal(fired.length, 1, '冻结剩余量走完应触发一次');
+  assert.deepEqual(fired, [], '恢复后一个完整间隔内不应触发');
+  t.mock.timers.tick(31_000);
+  assert.equal(fired.length, 1, '一个完整间隔走完应触发一次');
   scheduler.stop();
 });
 

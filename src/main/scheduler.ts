@@ -6,7 +6,7 @@ const TICK_INTERVAL_MS = 1000;
 
 /**
  * 负责按间隔触发提醒。
- * 免打扰时段内全部提醒项停止计时，时段结束后从冻结的剩余时间继续；
+ * 免打扰时段内全部提醒项停止计时，时段结束后重新计一个完整间隔；
  * 同一时刻到期的提醒项合并成一组触发。
  */
 export class Scheduler {
@@ -57,8 +57,8 @@ export class Scheduler {
       }
       const old = previousDue.get(item.id);
       const oldItem = previousSettings?.items.find((candidate) => candidate.id === item.id);
-      // 免打扰中按有效时间比较：冻结的到期时间在真实时钟里已经过去，但在恢复时间线上仍待触发
-      if (old !== undefined && oldItem !== undefined && oldItem.intervalMinutes === item.intervalMinutes && effectiveDue(old, this.quietUntil, this.quietFrozeAt) > now) {
+      // 免打扰中按有效时间比较：时段内所有到期时间都平移到时段结束加一个间隔
+      if (old !== undefined && oldItem !== undefined && oldItem.intervalMinutes === item.intervalMinutes && effectiveDue(old, this.quietUntil, oldItem.intervalMinutes * 60_000) > now) {
         next.set(item.id, old);
       } else {
         next.set(item.id, rescheduleFrom(item.intervalMinutes, base));
@@ -187,9 +187,13 @@ export class Scheduler {
     const now = Date.now();
     const quiet = this.quietFrozeAt !== null && this.quietUntil !== null;
     const nextDue: Record<string, number> = {};
-    for (const [id, due] of this.dueMap) {
-      // 免打扰中报告恢复后的实际触发时间，界面对它的剩余量在时段内保持静止
-      nextDue[id] = quiet ? effectiveDue(due, this.quietUntil, this.quietFrozeAt) : due;
+    for (const item of this.settings?.items ?? []) {
+      const due = this.dueMap.get(item.id);
+      if (due === undefined) {
+        continue;
+      }
+      // 免打扰中报告重启后的触发时间（时段结束加一个完整间隔），界面对它的剩余量在时段内保持静止
+      nextDue[item.id] = quiet ? effectiveDue(due, this.quietUntil, item.intervalMinutes * 60_000) : due;
     }
     return {
       now,
@@ -203,7 +207,7 @@ export class Scheduler {
   }
 
   /**
-   * 进入免打扰时冻结全部提醒项的剩余时间，离开时从冻结点继续，
+   * 进入免打扰时停止全部提醒项的计时，离开时全部重新计一个完整间隔，
    * 时段内流逝的时间不计入提醒间隔。
    */
   private refreshQuietWindow(now: number): void {
@@ -221,10 +225,12 @@ export class Scheduler {
       return;
     }
     if (this.quietFrozeAt !== null) {
-      const freezeAt = this.quietFrozeAt;
       this.quietFrozeAt = null;
-      for (const [id, due] of this.dueMap) {
-        this.dueMap.set(id, now + Math.max(0, due - freezeAt));
+      for (const item of this.settings.items) {
+        if (!item.enabled) {
+          continue;
+        }
+        this.dueMap.set(item.id, now + item.intervalMinutes * 60_000);
       }
     }
     this.quietUntil = null;

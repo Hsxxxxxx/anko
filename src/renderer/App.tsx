@@ -22,7 +22,7 @@ import {
   PET_SPECIES,
   PET_SPECIES_LABELS,
 } from '../shared/settings';
-import { formatClock, formatCountdown, formatDuration, resolveQuietWindow } from '../shared/time';
+import { formatCountdown, formatDuration, formatTimestampClock, resolveQuietWindow } from '../shared/time';
 import { tickProgress } from '../shared/schedule';
 import { groveStageInfo } from '../shared/grove';
 import { BellIcon, Glyph } from './icons';
@@ -548,7 +548,7 @@ export function App(): JSX.Element {
           ? '免打扰中'
           : '运行中';
 
-  // 免打扰中倒计时冻结：剩余量按恢复时刻起算，时段内保持静止
+  // 免打扰中倒计时静止：时段结束后重新计一个完整间隔，时段内剩余量按完整间隔显示
   const effRemaining = (due: number): number => Math.max(0, quietActive ? due - quietUntil : due - now);
 
   const leadingGroup =
@@ -562,7 +562,7 @@ export function App(): JSX.Element {
             leadingGroup.some((entry) => entry.strength === 'strong') ? '强提醒' : '普通提醒'
           }`
         : `${leading.item.name} · ${leading.item.strength === 'strong' ? '强提醒' : '普通提醒'}`;
-  const quietNote = quietActive && leading !== undefined ? `免打扰中，${formatClock(quietUntil)} 恢复计时` : null;
+  const quietNote = quietActive && leading !== undefined ? `免打扰中，${formatTimestampClock(quietUntil)} 重新计时` : null;
 
   const heroRemaining = leading === undefined ? 0 : effRemaining(leading.due);
   const heroTotal = leading === undefined ? 0 : leading.item.intervalMinutes * 60_000;

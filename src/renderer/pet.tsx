@@ -291,8 +291,8 @@ function PetView(): JSX.Element {
       </div>
     );
   } else if (petState === 'quiet') {
-    const quietLine = quietUntil === null ? '' : `${formatTime(quietUntil)} 恢复计时`;
-    tooltip = quietUntil === null ? `安叩 · ${stageTag} · 免打扰中` : `安叩 · ${stageTag} · 免打扰中，${formatTime(quietUntil)} 恢复计时`;
+    const quietLine = quietUntil === null ? '' : `${formatTime(quietUntil)} 重新计时`;
+    tooltip = quietUntil === null ? `安叩 · ${stageTag} · 免打扰中` : `安叩 · ${stageTag} · 免打扰中，${formatTime(quietUntil)} 重新计时`;
     bubble = (
       <div className="pet-bubble">
         <div className="pet-bubble-line" data-tone="soft">免打扰中</div>
