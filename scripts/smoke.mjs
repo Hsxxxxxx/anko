@@ -228,16 +228,16 @@ function launchTarget() {
   const target = process.env.SMOKE_TARGET;
   if (target === 'packaged') {
     return {
-      command: path.join(root, 'release', 'win-unpacked', 'ankou.exe'),
+      command: path.join(root, 'release', 'win-unpacked', 'anko.exe'),
       args: [],
     };
   }
   if (target === 'portable') {
     const exeName = fs
       .readdirSync(path.join(root, 'release'))
-      .find((name) => name.endsWith('-单文件绿色版.exe'));
+      .find((name) => name === 'anko.exe');
     if (exeName === undefined) {
-      throw new Error('release 目录中找不到单文件绿色版，先运行 npm run dist');
+      throw new Error('release 目录中找不到 anko.exe（单文件绿色版），先运行 npm run dist');
     }
     return {
       command: path.join(root, 'release', exeName),
@@ -254,7 +254,7 @@ function tempRoot() {
   return process.env.TEMP ?? process.env.TMP ?? '';
 }
 
-/** 单文件绿色版先自解压到临时暂存目录（ns*.tmp\7z-out），再搬入最终目录（%TEMP%\<哈希>\ankou.exe） */
+/** 单文件绿色版先自解压到临时暂存目录（ns*.tmp\7z-out），再搬入最终目录（%TEMP%\<哈希>\anko.exe） */
 function findPortableStaging() {
   const rootDir = tempRoot();
   if (rootDir === '') return null;
@@ -277,7 +277,7 @@ function findPortableFinalDir() {
   for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const candidate = path.join(rootDir, entry.name);
-    if (fs.existsSync(path.join(candidate, 'ankou.exe'))) return candidate;
+    if (fs.existsSync(path.join(candidate, 'anko.exe'))) return candidate;
   }
   return null;
 }
@@ -415,7 +415,7 @@ async function main() {
       for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
         const candidate = path.join(rootDir, entry.name);
-        const hasApp = fs.existsSync(path.join(candidate, 'ankou.exe'));
+        const hasApp = fs.existsSync(path.join(candidate, 'anko.exe'));
         const hasStaging = fs.existsSync(path.join(candidate, '7z-out', 'resources', 'app.asar'));
         if (!hasApp && !hasStaging) continue;
         try {
@@ -459,7 +459,7 @@ async function main() {
         } catch {
           log('启动器未能自行启动应用，冒烟直接启动提取出的应用本体');
           trackChild(
-            spawn(path.join(finalDir, 'ankou.exe'), [...scaleFactorArg(), `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`], {
+            spawn(path.join(finalDir, 'anko.exe'), [...scaleFactorArg(), `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`], {
               cwd: root,
               stdio: ['ignore', 'pipe', 'pipe'],
             }),

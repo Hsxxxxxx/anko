@@ -8,12 +8,12 @@ import { join, resolve } from 'node:path';
 const REPO = 'Hsxxxxxx/anko';
 const TAG = 'v1.0.0';
 const PROXY_PORT = 31181;
-// release/ 下本地文件名与 Release 资产名的对应关系
+// release/ 下本地文件名与 Release 资产名一致，按内容哈希同步
 const ASSET_MAP = [
   { local: 'anko-1.0.0-android.apk', asset: 'anko-1.0.0-android.apk' },
-  { local: '安叩-1.0.0-安装包.exe', asset: 'anko-1.0.0-setup.exe' },
-  { local: '安叩-1.0.0-单文件绿色版.exe', asset: 'anko-1.0.0-portable.exe' },
-  { local: '安叩-1.0.0-绿色版.zip', asset: 'anko-1.0.0-win-x64.zip' },
+  { local: 'anko-1.0.0-setup.exe', asset: 'anko-1.0.0-setup.exe' },
+  { local: 'anko.exe', asset: 'anko.exe' },
+  { local: 'anko-1.0.0-win-x64.zip', asset: 'anko-1.0.0-win-x64.zip' },
 ];
 
 const root = resolve(import.meta.dirname, '..');

@@ -31,10 +31,10 @@ extraResources:
 
 asar: true
 
-artifactName: ${productName}-${version}-绿色版.${ext}
+artifactName: anko-${version}-win-x64.${ext}
 
 win:
-  executableName: ankou
+  executableName: anko
   icon: build/icon.png
   target:
     - target: nsis
@@ -48,7 +48,7 @@ win:
         - x64
 
 nsis:
-  artifactName: ${productName}-${version}-安装包.${ext}
+  artifactName: anko-${version}-setup.${ext}
   oneClick: false
   perMachine: false
   allowElevation: true
@@ -61,4 +61,4 @@ nsis:
   language: '2052'
 
 portable:
-  artifactName: ${productName}-${version}-单文件绿色版.${ext}
+  artifactName: anko.${ext}
