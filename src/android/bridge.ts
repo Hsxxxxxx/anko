@@ -408,6 +408,23 @@ export function installAndroidBridge(): void {
     }
   };
 
+  /** 测试闹钟 30 秒后响起：用户切到其它应用后，可验证闹钟类通知与全屏意图能否弹出 */
+  const scheduleTestReminder = async (): Promise<void> => {
+    if (exactAlarmDenied) {
+      throw new Error('精确闹钟权限未开启：到手机「设置 → 应用 → 安叩 → 闹钟与定时」中允许。');
+    }
+    await AnkoAlarms.scheduleAlarms({
+      alarms: [
+        {
+          id: 999_000,
+          atMs: Date.now() + 30_000,
+          title: '安叩 · 测试提醒',
+          body: '这是一条测试提醒，收到它说明后台弹窗正常。',
+        },
+      ],
+    });
+  };
+
   /** 检查通知权限（安卓 13+），尚未请求过时弹出系统授权窗口 */
   const refreshNotificationPermission = async (): Promise<void> => {
     const status = await LocalNotifications.checkPermissions();
@@ -640,6 +657,7 @@ export function installAndroidBridge(): void {
       emitState();
     },
     setAutoLaunch: async (): Promise<void> => undefined,
+    testBackgroundReminder: scheduleTestReminder,
     getOverlayPayload: async (): Promise<OverlayPayload | null> => {
       return activeQueue.length > 0 ? buildPayload(activeQueue) : null;
     },

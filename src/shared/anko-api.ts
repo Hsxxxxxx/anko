@@ -18,6 +18,8 @@ export interface AnkoApi {
   pause(minutes: number): Promise<void>;
   resume(): Promise<void>;
   setAutoLaunch(enabled: boolean): Promise<void>;
+  /** 安卓：排定 30 秒后的测试闹钟，真机验证后台提醒能否弹出；Windows 上无后台提醒概念，空操作 */
+  testBackgroundReminder(): Promise<void>;
   getOverlayPayload(): Promise<OverlayPayload | null>;
   sendOverlayAction(action: OverlayAction): void;
   sendOverlayActivity(remainingSeconds: number): void;

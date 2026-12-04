@@ -15,6 +15,7 @@ const api: AnkoApi = {
   pause: (minutes: number): Promise<void> => ipcRenderer.invoke('app:pause', minutes),
   resume: (): Promise<void> => ipcRenderer.invoke('app:resume'),
   setAutoLaunch: (enabled: boolean): Promise<void> => ipcRenderer.invoke('app:set-auto-launch', enabled),
+  testBackgroundReminder: (): Promise<void> => Promise.resolve(),
   getOverlayPayload: (): Promise<OverlayPayload | null> => ipcRenderer.invoke('overlay:payload'),
   sendOverlayAction: (action: OverlayAction): void => ipcRenderer.send('overlay:action', action),
   sendOverlayActivity: (remainingSeconds: number): void =>

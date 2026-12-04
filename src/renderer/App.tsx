@@ -338,6 +338,7 @@ export function App(): JSX.Element {
   const [clock, setClock] = useState(clockText());
   // 主页与设置页切换，设置内容由顶栏的设置图标打开
   const [view, setView] = useState<'home' | 'settings'>('home');
+  const [testReminderNotice, setTestReminderNotice] = useState<string | null>(null);
   // 提醒弹出载荷：Android 下据此在页面内弹出全屏提醒层
   const [overlayPayload, setOverlayPayload] = useState<OverlayPayload | null>(null);
   const isAndroid = window.anko.platform === 'android';
@@ -1303,6 +1304,35 @@ export function App(): JSX.Element {
                     }
                   />
                 </div>
+              </div>
+            ) : null}
+            {isAndroid ? (
+              <div className="setting-row">
+                <div>
+                  <div>后台提醒测试</div>
+                  <div className="setting-desc">
+                    排定 30 秒后的测试闹钟；点击后请切到其它应用等待弹窗。若没有弹出，到「设置 → 应用 → 安叩」检查通知（内容、锁屏、即时通知）、电池无限制与自启动。
+                  </div>
+                  {testReminderNotice !== null ? (
+                    <div className="setting-desc">{testReminderNotice}</div>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  onClick={() => {
+                    setTestReminderNotice('测试提醒已排定：30 秒后响起，请切到其它应用。');
+                    window.anko
+                      .testBackgroundReminder()
+                      .catch((error: unknown) => {
+                        setTestReminderNotice(
+                          error instanceof Error ? error.message : '测试提醒排定失败',
+                        );
+                      });
+                  }}
+                >
+                  发送测试提醒
+                </button>
               </div>
             ) : null}
             {!isAndroid ? (
