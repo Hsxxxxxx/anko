@@ -13,6 +13,7 @@ import { QuickPanel } from './panel';
 import { createMainWindow } from './windows';
 import { loadResourceImage } from './resources';
 import { repairPortableFiles } from './repair';
+import { applyAutoLaunch as applyAutoLaunchNative } from './autolaunch';
 
 function formatClock(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
@@ -530,11 +531,7 @@ export class AppController {
   }
 
   private applyAutoLaunch(enabled: boolean): void {
-    // 开发模式下登记的是 electron 可执行文件，开机自启没有意义
-    if (!app.isPackaged) {
-      return;
-    }
-    app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath });
+    applyAutoLaunchNative(enabled);
   }
 
   private broadcastState(): void {
